@@ -1,6 +1,7 @@
 """Configure native modifiers. Blender owns integration, deformation and point caches."""
+import bmesh
 import bpy
-from bpy.props import EnumProperty
+from bpy.props import EnumProperty, FloatProperty, IntProperty
 
 SIMULATIONS = (
     ('CLOTH', "布料", "使用 Blender 布料和原生预设"),
@@ -77,6 +78,73 @@ class FLUXSIM_OT_AddPhysics(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class FLUXSIM_OT_SkinRegion(bpy.types.Operator):
+    bl_idname = 'fluxsim.skin_region'
+    bl_label = "设置皮肤区域"
+    bl_description = "将选区写入独立的软体目标组，未指定区域跟随动画。保留骨骼权重"
+    bl_options = {'REGISTER', 'UNDO'}
+    follow: FloatProperty(name="选区跟随", default=.70, min=0., max=1.,
+                          description="越低越柔软，1 完全跟随动画")
+    rings: IntProperty(name="过渡环数", default=3, min=0, max=20,
+                       description="沿网格向选区外平滑过渡到完全跟随")
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.edit_object
+        if context.mode != 'EDIT_MESH' or not obj or not obj.is_editable or not obj.data.is_editable:
+            return False
+        md = modifier(obj, 'SOFT_BODY')
+        return bool(md and not cache_locked(md.point_cache))
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self)
+
+    def execute(self, context):
+        obj = context.edit_object
+        if obj.data.users != 1 or len(context.objects_in_mode) != 1:
+            self.report({'WARNING'}, "请单独编辑一个独享网格数据的物体")
+            return {'CANCELLED'}
+        bm = bmesh.from_edit_mesh(obj.data)
+        selected = {v for v in bm.verts if v.select and not v.hide}
+        if not selected:
+            self.report({'WARNING'}, "请选择需要调整的顶点")
+            return {'CANCELLED'}
+        soft = modifier(obj, 'SOFT_BODY').settings
+        group = obj.vertex_groups.get(obj.get('_fluxsim_skin_group', ''))
+        if group and group.lock_weight:
+            self.report({'WARNING'}, "跟随组已锁定")
+            return {'CANCELLED'}
+        # Never write to a pre-existing rig or user-specified goal group.
+        new = group is None
+        if new:
+            group = obj.vertex_groups.new(name="FluxSim · 皮肤跟随")
+            obj['_fluxsim_skin_group'] = group.name
+        layer = bm.verts.layers.deform.verify()
+        idx = group.index
+        if new:
+            for v in bm.verts:
+                v[layer][idx] = 1.
+        for v in selected:
+            v[layer][idx] = self.follow
+        seen, frontier = selected.copy(), selected
+        for k in range(1, self.rings + 1):
+            frontier = {e.other_vert(v) for v in frontier for e in v.link_edges
+                        if not e.hide and not e.other_vert(v).hide} - seen
+            if not frontier:
+                break
+            seen.update(frontier)
+            t = k / (self.rings + 1)
+            weight = self.follow + (1. - self.follow) * t*t*(3. - 2.*t)
+            for v in frontier:
+                v[layer][idx] = min(weight, v[layer].get(idx, 1.))
+        bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
+        soft.use_goal = True
+        soft.vertex_group_goal = group.name
+        soft.goal_min, soft.goal_max, soft.goal_default = 0., 1., 1.
+        self.report({'INFO'}, f"已设置 {len(selected)} 个顶点，过渡 {len(seen)-len(selected)} 个")
+        return {'FINISHED'}
+
+
 def change_cache(op, context, free):
     obj = context.active_object
     md = modifier(obj, op.kind)
@@ -136,4 +204,4 @@ class FLUXSIM_OT_FreeBake(bpy.types.Operator):
         return change_cache(self, context, True)
 
 
-CLASSES = (FLUXSIM_OT_AddPhysics, FLUXSIM_OT_Bake, FLUXSIM_OT_FreeBake)
+CLASSES = (FLUXSIM_OT_AddPhysics, FLUXSIM_OT_SkinRegion, FLUXSIM_OT_Bake, FLUXSIM_OT_FreeBake)

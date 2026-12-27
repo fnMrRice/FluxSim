@@ -77,6 +77,35 @@ def check_motion(pair):
     print(f'NATIVE_MOTION {mod.type} pin_error={fixed:.7f} drop={drop:.5f}')
 
 
+def check_skin_region():
+    scene.frame_set(1)
+    bpy.ops.mesh.primitive_grid_add(x_subdivisions=8, y_subdivisions=8, size=2., location=(9., 0., 2.))
+    obj = ctx.active_object
+    rig = obj.vertex_groups.new(name="Spine")
+    rig.add([40], .33, 'REPLACE')
+    assert api.add_physics(kind='SOFT_BODY') == {'FINISHED'}
+    soft = obj.modifiers[0].settings
+    soft.vertex_group_goal = rig.name
+    bpy.ops.object.mode_set(mode='EDIT')
+    bpy.ops.mesh.select_all(action='DESELECT')
+    import bmesh
+    bm = bmesh.from_edit_mesh(obj.data)
+    bm.verts.ensure_lookup_table()
+    bm.verts[40].select = True
+    assert api.skin_region(follow=.55, rings=2) == {'FINISHED'}
+    bpy.ops.object.mode_set(mode='OBJECT')
+    group = obj.vertex_groups[soft.vertex_group_goal]
+    assert soft.use_goal and soft.goal_default == 1 and group != rig
+    assert abs(rig.weight(40) - .33) < .00001
+    assert abs(group.weight(40) - .55) < .00001
+    assert group.weight(40) < group.weight(41) < group.weight(42) < group.weight(43) == 1.
+    for frame in range(1, 9):
+        scene.frame_set(frame)
+    verts = obj.evaluated_get(ctx.evaluated_depsgraph_get()).data.vertices
+    assert abs(verts[0].co.z) < .0001 and verts[40].co.z < -.0001
+    print(f'SKIN_REGION_OK center={verts[40].co.z:.6f} outside={verts[0].co.z:.6f} rig_preserved')
+
+
 try:
     collider = make('COLLISION', 0.)
     cloth = make('CLOTH', -3.)
@@ -95,6 +124,7 @@ try:
     cache_op(soft, api.free_bake)
     assert not a.is_baked and not b.is_baked
     print('NATIVE_CACHE_OK isolated bake and free')
+    check_skin_region()
 finally:
     if installed:
         assert bpy.ops.preferences.addon_disable(module=module) == {'FINISHED'}

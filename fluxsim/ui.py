@@ -53,6 +53,7 @@ def draw_cloth(box, obj, md):
 
 def draw_skin(box, obj, md):
     s = md.settings
+    box.label(text="编辑模式选点，设置局部柔软度", icon='GROUP_VERTEX')
     box.prop(s, 'use_goal', text="跟随动画")
     if s.use_goal:
         box.prop_search(s, 'vertex_group_goal', obj, 'vertex_groups', text="跟随组")
@@ -82,6 +83,15 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
         if obj.get('_flux_baked_from'):
             ui.label(text="已烘焙副本，请选择原件", icon='INFO')
             ui.label(text=obj['_flux_baked_from'].name)
+            return
+        if context.mode == 'EDIT_MESH' and modifier(obj, 'SOFT_BODY'):
+            ui.label(text="皮肤模拟 · 局部跟随", icon='MOD_SOFT')
+            if cache_locked(modifier(obj, 'SOFT_BODY').point_cache):
+                ui.label(text="请先在物体模式解除缓存")
+            else:
+                ui.label(text="选择顶点，数值越低越柔软")
+                ui.operator("fluxsim.skin_region", icon='GROUP_VERTEX')
+                ui.label(text="初次创建独立跟随组，其余区域固定")
             return
         if not mesh_ready(context):
             ui.label(text="请在物体模式选择可编辑网格")
