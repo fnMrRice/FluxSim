@@ -1,86 +1,78 @@
-"""Isolated acceptance checks for a packaged extension, never the user's Blender profile."""
+"""Install, exercise and uninstall a release in an isolated Blender profile."""
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILD = ROOT/'build'
+MODULE = "bl_ext.user_default.fluxsim"
 
 
-def inside():
+def inside_blender():
     import bpy
-    mode, profile, filename = sys.argv[-3:]
-    archive = Path(filename)
-    profile = Path(profile).resolve()
-    prefs = bpy.context.preferences
-    repo = next(r for r in prefs.extensions.repos if r.module == 'user_default')
+
+    phase, temp, archive = sys.argv[sys.argv.index("--") + 1:]
+    profile = Path(temp).resolve()
+    repo = next(r for r in bpy.context.preferences.extensions.repos if r.module == "user_default")
     folder = Path(repo.directory).resolve()
-    assert profile.parent == BUILD.resolve() and profile.name.startswith('release-test-')
-    assert folder == profile/'ext'/'user_default'
-    extension = folder/'fluxsim'
-    assert not hasattr(bpy.types.Object,'fluxsim')
-    if mode=='baseline':
-        assert not extension.exists()
-        print('BASELINE_OK')
-    elif mode=='install':
-        assert not extension.exists()
+    if (profile.parent != ROOT / "build" or not profile.name.startswith("release-test-")
+            or folder != profile / "ext" / "user_default"):
+        raise RuntimeError("Refusing to modify a non-test extension repository")
+    target = folder / "fluxsim"
+    assert not hasattr(bpy.types.Object, "fluxsim")
+    if phase == "install":
+        assert not target.exists() and not hasattr(bpy.types, "FLUXSIM_PT_main")
+        print("BASELINE_OK")
         result = bpy.ops.extensions.package_install_files(
-            filepath=str(archive),repo='user_default',enable_on_install=True)
-        assert result == {'FINISHED'} and hasattr(bpy.types.Object,'fluxsim')
-        from bl_ext.user_default.fluxsim import settings
-        assert settings.HAS_WARP == archive.name.endswith('-warp.zip')
-        print('INSTALL_OK',archive.name,'warp=',settings.HAS_WARP)
-    elif mode=='remove':
-        assert extension.is_dir() and extension.resolve().parent == folder
-        assert bpy.ops.preferences.addon_enable(module='bl_ext.user_default.fluxsim') == {'FINISHED'}
-        api = bpy.ops.fluxsim
-        assert api.demo(kind='SKIN')=={'FINISHED'}
-        source = bpy.context.active_object
-        assert api.start()=={'FINISHED'} and source.hide_get()
-        assert api.control(action='STEP')=={'FINISHED'}
-        assert bpy.ops.extensions.package_uninstall(repo_directory=str(folder),pkg_id='fluxsim')=={'FINISHED'}
-        assert not hasattr(bpy.types.Object,'fluxsim') and not extension.exists() and not source.hide_get()
-        assert not any(o.get('_flux_preview') for o in bpy.data.objects)
-        print('RESTORE_OK')
+            filepath=archive, repo="user_default", enable_on_install=True)
+    elif phase == "remove":
+        assert target.is_dir() and target.resolve().parent == folder
+        result = bpy.ops.preferences.addon_enable(module=MODULE)
     else:
-        raise ValueError(mode)
+        raise ValueError(phase)
+    assert result == {"FINISHED"} and hasattr(bpy.types, "FLUXSIM_PT_main")
+    assert Path(sys.modules[MODULE].__file__).resolve() == target / "__init__.py"
+    assert not hasattr(bpy.types.Object, "fluxsim")
+    if phase == "install":
+        print("INSTALL_OK", MODULE)
+        return
+
+    obj = bpy.context.active_object
+    assert bpy.ops.fluxsim.add_physics(kind="CLOTH") == {"FINISHED"}
+    cloth = next(m for m in obj.modifiers if m.type == "CLOTH")
+    assert bpy.ops.preferences.addon_disable(module=MODULE) == {"FINISHED"}
+    assert not hasattr(bpy.types, "FLUXSIM_PT_main") and cloth in obj.modifiers[:]
+    result = bpy.ops.extensions.package_uninstall(repo_directory=str(folder), pkg_id="fluxsim")
+    assert result == {"FINISHED"} and not target.exists() and cloth in obj.modifiers[:]
+    print("RESTORE_OK native cloth preserved")
 
 
 def verify(exe, archive):
-    assert archive.is_file()
-    with zipfile.ZipFile(archive) as z:
-        assert z.testzip() is None
-        names = z.namelist()
-        assert 'bin/flux.ptx' in names and 'bin/flux_cpu.dll' in names
-        assert any('warp_lang-' in n for n in names)==archive.name.endswith('-warp.zip')
-    BUILD.mkdir(exist_ok=True)
-    assert BUILD.resolve().parent == ROOT
-    with tempfile.TemporaryDirectory(dir=BUILD, prefix='release-test-') as tmp:
-        profile = Path(tmp)
-        env = os.environ.copy()
-        env.update(BLENDER_USER_RESOURCES=str(profile), BLENDER_USER_EXTENSIONS=str(profile/'ext'),
-                   WARP_CACHE_PATH=str(BUILD/'warp_cache'), PYTHONDONTWRITEBYTECODE='1', PYTHONUTF8='1')
-        def call(script, *args):
-            subprocess.run([exe,'-b','--factory-startup','--offline-mode','--python-exit-code','1','-P',
-                            script,'--',*args],env=env,cwd=ROOT,check=True)
-        def fixture(mode):
-            call(Path(__file__).resolve(), mode, profile, archive)
-        fixture('baseline')
-        fixture('install')
-        for check in ['panel','installed','algorithms','volume','coupled','tear','bake_library']:
-            call(f'tests/check_{check}.py','--installed')
-        fixture('remove')
-        fixture('baseline')
-    print('RELEASE_OK',archive.name)
+    from package import check_archive
+
+    check_archive(archive)
+    build = ROOT / "build"
+    build.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=build, prefix="release-test-") as tmp:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("BLENDER_USER_")}
+        env.update(BLENDER_USER_RESOURCES=tmp, BLENDER_USER_EXTENSIONS=str(Path(tmp) / "ext"),
+                   PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+
+        def run(script, *args):
+            subprocess.run([exe, "-b", "--factory-startup", "--offline-mode", "--python-exit-code",
+                            "1", "-P", script, "--", *args], env=env, cwd=ROOT, check=True)
+
+        run(Path(__file__).resolve(), "install", tmp, archive)
+        run(ROOT / "tests" / "check_blender_native.py", "--installed")
+        run(Path(__file__).resolve(), "remove", tmp, archive)
+    print("RELEASE_OK", archive.name)
 
 
-if __name__ == '__main__':
-    if 'bpy' in sys.modules or '--factory-startup' in sys.argv:
-        inside()
-    else:
-        if len(sys.argv) != 3:
-            raise SystemExit('Usage: python tools/verify_release.py path/to/blender.exe releases/FluxSim-version-win64.zip')
+if __name__ == "__main__":
+    if "bpy" in sys.modules or "--factory-startup" in sys.argv:
+        inside_blender()
+    elif len(sys.argv) == 3:
         verify(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(strict=True))
+    else:
+        raise SystemExit("Usage: python tools/verify_release.py <blender> <archive.zip>")
