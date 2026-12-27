@@ -1,0 +1,129 @@
+"""blender -b --factory-startup --python-exit-code 1 -P tests/check_live_contact.py"""
+from pathlib import Path
+import sys
+import tempfile
+
+import bmesh
+import bpy
+import numpy as np
+
+
+if not bpy.app.background or '--factory-startup' not in sys.argv or bpy.data.filepath:
+    raise RuntimeError("请在独立的 Blender 工厂后台进程中运行")
+installed = '--installed' in sys.argv
+module = 'bl_ext.user_default.fluxsim'
+ctx, api = bpy.context, bpy.ops.fluxsim
+scene = ctx.scene
+handlers = tuple(bpy.app.handlers.frame_change_post)
+
+
+def coordinates(obj):
+    xyz = np.array([v.co[:] for v in obj.data.vertices])
+    assert xyz.shape == (169, 3) and np.isfinite(xyz).all()
+    return xyz
+
+
+def previews():
+    return [o for o in bpy.data.objects if o.get('_fluxsim_contact_preview')]
+
+
+def collider():
+    # Closed, outward-facing triangle mesh. Animate the height of its bottom face.
+    mesh = bpy.data.meshes.new("Probe")
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=.06)
+    bmesh.ops.triangulate(bm, faces=list(bm.faces))
+    bm.to_mesh(mesh)
+    bm.free()
+    probe = bpy.data.objects.new("Probe", mesh)
+    ctx.collection.objects.link(probe)
+    for f, bottom in [(1, .02), (4, .02), (9, -.012), (13, -.012), (18, .02), (32, .02)]:
+        probe.location.z = bottom + .03
+        probe.keyframe_insert(data_path='location', index=2, frame=f)
+    return probe
+
+
+def sample(obj, base, frame):
+    scene.frame_set(frame)
+    preview, = previews()
+    assert obj.hide_get() and preview.data != obj.data
+    np.testing.assert_array_equal(coordinates(obj), base)
+    return coordinates(preview) - base
+
+
+def check_clean(obj, base, meshes):
+    assert not obj.hide_get() and not previews()
+    assert set(bpy.data.meshes.keys()) == meshes
+    np.testing.assert_array_equal(coordinates(obj), base)
+
+
+def run():
+    scene.frame_start, scene.frame_end = 1, 32
+    scene.render.fps, scene.render.fps_base = 24, 1.
+    bpy.ops.mesh.primitive_grid_add(x_subdivisions=12, y_subdivisions=12, size=.24)
+    obj = ctx.active_object
+    base = coordinates(obj)
+    center = int(np.argmin(np.linalg.norm(base, axis=1)))
+    active = np.max(abs(base[:, :2]), axis=1) < .061
+    assert active.sum() == 49
+    group = obj.vertex_groups.new(name="Contact")
+    group.add(np.flatnonzero(active).tolist(), 1., 'REPLACE')
+    assert api.skin_enable() == {'FINISHED'}
+    s = obj.fluxsim_skin
+    s.group_name, s.gravity, s.collider = group.name, 0., collider()
+    s.margin, s.pressure = .002, 3000000.
+    s.resolution, s.layers, s.substeps, s.iterations = '9', 3, 5, 3
+    scene.frame_set(1)
+    meshes = set(bpy.data.meshes.keys())
+    assert api.live_start() == {'FINISHED'}
+    assert obj.hide_get() and len(previews()) == 1
+    motion = np.stack([sample(obj, base, f) for f in range(1, 33)])
+    assert np.max(abs(motion[:4])) < 1.e-6
+    assert np.max(abs(motion[:, ~active])) < 1.e-6
+    peak = -motion[8:13, center, 2].min()
+    tail = abs(motion[-3:, center, 2]).max()
+    assert peak > 1.e-4 and tail < peak * .5, (peak, tail)
+    print(f'LIVE_MOTION indentation={peak:.7f} residual={tail:.7f}')
+
+    # Playback wrap, then rewind while compressed: both must discard solver history.
+    replay = np.stack([sample(obj, base, f) for f in range(1, 11)])
+    np.testing.assert_allclose(replay, motion[:10], atol=1.e-6)
+    np.testing.assert_allclose(sample(obj, base, 1), 0., atol=1.e-6)
+    assert api.live_stop() == {'FINISHED'}
+    check_clean(obj, base, meshes)
+    with tempfile.TemporaryDirectory() as tmp:
+        ctx.view_layer.objects.active = obj
+        obj.select_set(True)
+        s.directory = tmp
+        assert api.fem_bake() == {'FINISHED'}
+        for frame in (1, 10, 13, 21, 32, 1):
+            scene.frame_set(frame)
+            evaluated = obj.evaluated_get(ctx.evaluated_depsgraph_get())
+            np.testing.assert_allclose(coordinates(evaluated), base+motion[frame-1], atol=1.e-6)
+        assert api.fem_unlink() == {'FINISHED'}
+
+    # Leave the second preview running so unregister must perform the cleanup.
+    ctx.view_layer.objects.active = obj
+    obj.select_set(True)
+    assert api.live_start() == {'FINISHED'}
+    assert obj.hide_get() and len(previews()) == 1
+    return obj, base, meshes
+
+
+if installed:
+    assert bpy.ops.preferences.addon_enable(module=module) == {'FINISHED'}
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import fluxsim
+    fluxsim.register()
+try:
+    obj, base, meshes = run()
+finally:
+    if installed:
+        assert bpy.ops.preferences.addon_disable(module=module) == {'FINISHED'}
+    else:
+        fluxsim.unregister()
+assert tuple(bpy.app.handlers.frame_change_post) == handlers
+scene.frame_set(2)
+check_clean(obj, base, meshes)
+print('LIVE_CONTACT_OK pressure release boundary rewind source stop unregister')

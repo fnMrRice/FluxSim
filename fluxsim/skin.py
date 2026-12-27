@@ -23,6 +23,11 @@ class FLUXSIM_PG_Tissue(bpy.types.PropertyGroup):
     drag: FloatProperty(name="速度阻尼 (1/s)", default=14., min=0., max=200., options=set())
     gravity: FloatProperty(name="重力倍率", default=1., min=0., max=2., options=set())
     inertia: FloatProperty(name="惯性倍率", default=1., min=0., max=4., options=set())
+    collider: PointerProperty(name="接触网格", type=bpy.types.Object,
+                             poll=lambda self, ob: ob.type == 'MESH' and ob != self.id_data,
+                             description="选择用于压入的网格，例如有动画的手或压板", options=set())
+    margin: FloatProperty(name="接触间距 (m)", default=.002, min=0., max=.03, precision=4, options=set())
+    pressure: FloatProperty(name="接触刚度 (N/m³)", default=3000000., min=100., max=1.e8, options=set())
     time_scale: FloatProperty(name="时间倍率", default=1., min=.1, max=4., options=set())
     handle: PointerProperty(name="牵引物体", type=bpy.types.Object, options=set(),
                             description="首帧将物体原点放在受力点，移动物体可推压或牵拉")
@@ -44,9 +49,7 @@ class FLUXSIM_PG_Tissue(bpy.types.PropertyGroup):
 
 
 def conflict(obj):
-    own = cache_modifier(obj)
-    return any(md.type in {'SOFT_BODY', 'CLOTH', 'MESH_CACHE', 'MESH_SEQUENCE_CACHE'} and md != own
-               for md in obj.modifiers)
+    return any(md.type in {'SOFT_BODY', 'CLOTH', 'MESH_SEQUENCE_CACHE'} for md in obj.modifiers)
 
 
 class FLUXSIM_OT_EnableTissue(bpy.types.Operator):
@@ -62,7 +65,7 @@ class FLUXSIM_OT_EnableTissue(bpy.types.Operator):
     def execute(self, context):
         obj = context.active_object
         if conflict(obj):
-            self.report({'WARNING'}, "请选择未添加软体、布料或网格缓存的源网格")
+            self.report({'WARNING'}, "请选择未添加软体、布料或序列缓存的源网格")
             return {'CANCELLED'}
         s = obj.fluxsim_skin
         s.enabled = True

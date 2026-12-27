@@ -1,8 +1,8 @@
-"""FluxSim: native physics and local volumetric tissue. No playback handlers."""
+"""FluxSim: native physics, volumetric tissue and opt-in contact preview."""
 import bpy
-from . import physics, rounding, skin, tissue, tissue_ui, ui
+from . import live, physics, rounding, skin, tissue, tissue_ui, ui
 
-CLASSES = (*physics.CLASSES, *rounding.CLASSES, *skin.CLASSES, *tissue_ui.CLASSES, *ui.CLASSES)
+CLASSES = (*physics.CLASSES, *rounding.CLASSES, *skin.CLASSES, *live.CLASSES, *tissue_ui.CLASSES, *ui.CLASSES)
 
 
 def register():
@@ -15,6 +15,7 @@ def register():
 
 
 def unregister():
+    live.stop()
     bpy.types.PHYSICS_PT_softbody_cache.remove(ui.draw_loop)
     bpy.types.PHYSICS_PT_cloth_cache.remove(ui.draw_loop)
     bpy.types.PHYSICS_PT_add.remove(tissue_ui.draw_skin_button)

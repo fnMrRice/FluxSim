@@ -1,5 +1,6 @@
 """3D View sidebar: edit native RNA rather than copying it to plugin preferences."""
 import bpy
+from . import live
 from .physics import KINDS, modifier, cache_locked, mesh_ready
 from .skin import conflict
 
@@ -96,6 +97,8 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
     def draw(self, context):
         ui, obj = self.layout, context.active_object
         ui.use_property_decorate = False
+        if live.draw_status(ui):
+            return
         if not obj or obj.type != 'MESH':
             ui.label(text="选择网格", icon='INFO')
             return
@@ -125,12 +128,15 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
         has_sim = any(m.type in {'CLOTH', 'SOFT_BODY'} for m in obj.modifiers)
         if obj.fluxsim_skin.enabled:
             ui.label(text="软组织 · XPBD + FEM", icon='MOD_SOFT')
+            if obj.fluxsim_skin.collider:
+                ui.operator("fluxsim.live_start", icon='PLAY')
             ui.label(text="在物理属性调整参数和缓存")
         elif not has_sim and not conflict(obj):
             ui.operator("fluxsim.skin_enable", text="软组织 · XPBD + FEM", icon='MOD_SOFT')
-            row = ui.row(align=True)
-            row.operator("fluxsim.add_physics", text="添加布料", icon='MOD_CLOTH').kind = 'CLOTH'
-            row.operator("fluxsim.add_physics", text="原生软体", icon='MOD_SOFT').kind = 'SOFT_BODY'
+            if not modifier(obj, 'MESH_CACHE'):
+                row = ui.row(align=True)
+                row.operator("fluxsim.add_physics", text="添加布料", icon='MOD_CLOTH').kind = 'CLOTH'
+                row.operator("fluxsim.add_physics", text="原生软体", icon='MOD_SOFT').kind = 'SOFT_BODY'
         elif not has_sim:
             ui.label(text="缓存回放中，模拟请选择源网格", icon='INFO')
         else:

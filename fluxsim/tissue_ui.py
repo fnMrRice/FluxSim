@@ -2,6 +2,7 @@
 import os
 
 import bpy
+from . import live
 from .skin import cache_modifier, conflict
 
 
@@ -11,6 +12,8 @@ def active_mesh(context):
 
 
 def draw_skin_button(self, context):
+    if live.draw_status(self.layout):
+        return
     if not active_mesh(context):
         return
     obj = context.object
@@ -104,9 +107,24 @@ class FLUXSIM_PT_Tissue(bpy.types.Panel):
 
     def draw(self, context):
         ui, obj = self.layout, context.object
+        if live.status():
+            return
         s = obj.fluxsim_skin
+        if any(m.type == 'MESH_CACHE' and m != cache_modifier(obj) for m in obj.modifiers):
+            ui.label(text="已有缓存：选区以场景首帧为参考", icon='INFO')
         draw_region(ui, context, obj, s)
-        body = section(ui, "material", "材料与分层", closed=False)
+        body = section(ui, "contact", "实时接触", closed=False)
+        if body:
+            body.prop(s, 'collider')
+            if s.collider:
+                body.prop(s, 'margin')
+                body.prop(s, 'pressure')
+                if cache_modifier(obj):
+                    body.label(text="先解除软组织缓存再预览", icon='INFO')
+                else:
+                    body.operator("fluxsim.live_start", icon='PLAY')
+                body.label(text="按时间线播放；渲染前请烘焙")
+        body = section(ui, "material", "材料与分层")
         if body:
             body.prop(s, 'density', text="密度 (kg/m³)")
             body.prop(s, 'mu', text="剪切模量 (Pa)")

@@ -15,6 +15,7 @@ struct Vec {
 };
 
 inline Vec read(const double* src) { return {src[0], src[1], src[2]}; }
+inline void write_vec(double* dst, Vec v) { dst[0]=v.x; dst[1]=v.y; dst[2]=v.z; }
 inline double dot(Vec a, Vec b) { return a.x*b.x + a.y*b.y + a.z*b.z; }
 inline Vec cross(Vec a, Vec b) {
     return {a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x};
@@ -24,6 +25,21 @@ struct Mat {
     Vec operator*(Vec v) const { return a*v.x + b*v.y + c*v.z; }
     Mat cof() const { return {cross(b,c), cross(c,a), cross(a,b)}; }
     double det() const { return dot(a, cross(b,c)); }
+};
+
+// Unilateral local-space ceiling: u.z <= plane. Store the XPBD multiplier
+// multiplied by inverse mass, in metres. Pulling the ceiling away must never
+// tow a node or inhibit tangential slip.
+struct Contact {
+    int node;
+    double plane, weight, correction;
+    void project(Vec* u) {
+        // Remove the previous normal impulse before computing the new clamped
+        // multiplier. weight = w / (w + 1/(k h^2)), where w = inverse mass.
+        const double free_z = u[node].z - correction;
+        correction = std::min(0., (plane - free_z)*weight);
+        u[node].z = free_z + correction;
+    }
 };
 
 struct Element {
@@ -111,12 +127,13 @@ bool measure(const std::vector<Element>& elems, const Vec* u, double volume0, do
 // Inputs are contiguous C arrays. dt is seconds *per frame*. out[frames,n,3]
 // contains absolute positions. stats[frames,3] = min J, max J, total V/V0.
 // 0 success, >0 first failed frame (1-based), <0 invalid input or allocation.
-extern "C" TISSUE_API int tissue_xpbd(
+static int solve(
     int n, int nt, int frames, int substeps, int iterations,
     double dt, double density, double drag,
     const double* rest, const int* tets, const double* mu, const double* bulk,
     const int* fixed, const double* accel, const double* targets,
-    const double* stiffness, double* out, double* stats) noexcept try {
+    const double* stiffness, double* out, double* stats, double* state,
+    bool unilateral) noexcept try {
     if (n < 4 || nt < 1 || frames < 1 || substeps < 1 || iterations < 1 ||
         !std::isfinite(dt) || dt <= 0. || !std::isfinite(density) || density <= 0. ||
         !std::isfinite(drag) || drag < 0. || !rest || !tets || !mu || !bulk ||
@@ -133,6 +150,8 @@ extern "C" TISSUE_API int tissue_xpbd(
 
     std::vector<Vec> ref(n), u(n), prev(n), vel(n);
     std::vector<double> mass(n), inv_mass(n);
+    std::vector<Contact> contacts;
+    if (unilateral) contacts.reserve(n);
     std::vector<Element> elems;
     elems.reserve(nt);
     for (int i=0; i<n; ++i) {
@@ -163,8 +182,23 @@ extern "C" TISSUE_API int tissue_xpbd(
     for (int i=0; i<n; ++i)
         if (!std::isfinite(mass[i]) || (!fixed[i] && mass[i]<=0.)) return -6;
 
-    std::copy_n(rest, size_t(n)*3, out);
-    stats[0]=stats[1]=stats[2]=1.;
+    const size_t stride = size_t(n)*3;
+    if (state) {
+        for (int i=0; i<n; ++i) {
+            const size_t d = 3*size_t(i);
+            u[i] = read(state+d);
+            vel[i] = read(state+stride+d);
+            const Vec pos = ref[i]+u[i];
+            if (!u[i].valid() || !vel[i].valid() || !pos.valid()) return -2;
+            if (fixed[i] && (u[i].x || u[i].y || u[i].z ||
+                             vel[i].x || vel[i].y || vel[i].z)) return -2;
+            write_vec(out+d, pos);
+        }
+        if (!measure(elems,u.data(),volume0,stats) || stats[0]<.02) return -2;
+    } else {
+        std::copy_n(rest, stride, out);
+        stats[0]=stats[1]=stats[2]=1.;
+    }
     for (int f=1; f<frames; ++f) {
         const size_t base = size_t(f)*n;
         double* row = stats + size_t(f)*3;
@@ -174,20 +208,30 @@ extern "C" TISSUE_API int tissue_xpbd(
             const double t = (step+.5)/substeps;
             const Vec gravity = a0*(1.-t)+a1*t;
             prev = u;
+            contacts.clear();
             for (int i=0; i<n; ++i) {
                 if (fixed[i]) continue;
                 const size_t b=base+i, a=b-n;
-                // Eliminate the linear XPBD point target C=x-target exactly:
-                // compliance 1/k adds h^2 k to the diagonal mass in *all*
-                // subsequent projections. Interpolate k*target, never an
-                // inactive pad's position, so a release does not tow the skin.
+                // Interpolate k*target, never an inactive pad's position.
                 const double ka=hh*(1.-t)*stiffness[a], kb=hh*t*stiffness[b];
                 const double m=mass[i]+ka+kb;
                 if (!(m > 0.) || !std::isfinite(m)) return f+1;
-                inv_mass[i] = 1./m;
                 const Vec pred = prev[i] + vel[i]*(h*decay) + gravity*hh;
                 const Vec ga = read(targets+3*a)-ref[i], gb = read(targets+3*b)-ref[i];
-                u[i] = (pred*mass[i] + ga*ka + gb*kb)*inv_mass[i];
+                if (unilateral && ka+kb > 0.) {
+                    u[i] = pred;
+                    inv_mass[i] = 1./mass[i];
+                    const double plane = (ga.z*ka + gb.z*kb)/(ka+kb);
+                    if (!std::isfinite(plane)) return f+1;
+                    contacts.push_back({i,plane,(ka+kb)/m,0.});
+                    contacts.back().project(u.data());
+                } else {
+                    // Eliminate the bilateral linear XPBD target exactly:
+                    // compliance 1/k adds h^2 k to the diagonal mass in *all*
+                    // subsequent projections.
+                    inv_mass[i] = 1./m;
+                    u[i] = (pred*mass[i] + ga*ka + gb*kb)*inv_mass[i];
+                }
             }
             // Multipliers belong to one substep. Alternate forward and reverse
             // sweeps to reduce directional bias. Repeat the same order every
@@ -198,6 +242,7 @@ extern "C" TISSUE_API int tissue_xpbd(
                 for (int r=0; r<nt; ++r)
                     if (!elems[reverse ? nt-1-r : r].project(u.data(), inv_mass.data()))
                         return f+1;
+                for (auto& contact : contacts) contact.project(u.data());
             }
             // A later neighbour can still invalidate a cell after its solve.
             // Backtrack from the last accepted configuration, never export
@@ -216,11 +261,56 @@ extern "C" TISSUE_API int tissue_xpbd(
         for (int i=0; i<n; ++i) {
             const Vec x = ref[i]+u[i];
             if (!x.valid()) return f+1;
-            double* dest = out+3*(base+i);
-            dest[0]=x.x; dest[1]=x.y; dest[2]=x.z;
+            write_vec(out+3*(base+i), x);
+        }
+    }
+    // Commit only a successful step. An invalid input or rejected substep must
+    // leave the caller's last valid state available for a retry.
+    if (state) {
+        for (int i=0; i<n; ++i) {
+            const size_t d = 3*size_t(i);
+            write_vec(state+d, u[i]);
+            write_vec(state+stride+d, vel[i]);
         }
     }
     return 0;
 } catch (...) {
     return -7;
+}
+
+extern "C" TISSUE_API int tissue_xpbd(
+    int n, int nt, int frames, int substeps, int iterations,
+    double dt, double density, double drag,
+    const double* rest, const int* tets, const double* mu, const double* bulk,
+    const int* fixed, const double* accel, const double* targets,
+    const double* stiffness, double* out, double* stats) noexcept {
+    return solve(n, nt, frames, substeps, iterations, dt, density, drag,
+                 rest, tets, mu, bulk, fixed, accel, targets, stiffness, out, stats, nullptr, false);
+}
+
+// Two consecutive input samples, one time step. state[2,n,3] is displacement
+// from rest (m) followed by velocity (m/s). Provide distinct buffers for
+// state, out and stats. A zero-initialized state starts at rest.
+extern "C" TISSUE_API int tissue_xpbd_step(
+    int n, int nt, int frames, int substeps, int iterations,
+    double dt, double density, double drag,
+    const double* rest, const int* tets, const double* mu, const double* bulk,
+    const int* fixed, const double* accel, const double* targets,
+    const double* stiffness, double* out, double* stats, double* state) noexcept {
+    if (frames!=2 || !state || state==out || state==stats) return -1;
+    return solve(n, nt, frames, substeps, iterations, dt, density, drag,
+                 rest, tets, mu, bulk, fixed, accel, targets, stiffness, out, stats, state, false);
+}
+
+// As tissue_xpbd_step, but targets are frictionless one-sided contacts:
+// only positive stiffness and absolute node z > target z produce compression.
+extern "C" TISSUE_API int tissue_xpbd_contact_step(
+    int n, int nt, int frames, int substeps, int iterations,
+    double dt, double density, double drag,
+    const double* rest, const int* tets, const double* mu, const double* bulk,
+    const int* fixed, const double* accel, const double* targets,
+    const double* stiffness, double* out, double* stats, double* state) noexcept {
+    if (frames!=2 || !state || state==out || state==stats) return -1;
+    return solve(n, nt, frames, substeps, iterations, dt, density, drag,
+                 rest, tets, mu, bulk, fixed, accel, targets, stiffness, out, stats, state, true);
 }
