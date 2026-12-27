@@ -88,9 +88,9 @@ class Solver:
         self.target[:] = target
         self.vel.fill(0.)
 
-    def advance(self, s, target, dt, acceleration, contact):
+    def integrate(self, s, target, dt, acceleration, contact, steps):
+        """Yield predicted positions before velocity reconstruction for coupled contacts."""
         self.configure(s)
-        steps = max(s.substeps, math.ceil(dt * 60. - 1e-6))
         h = dt / steps
         decay = math.exp(-s.damping * h)
         coeff = self.coefficients(s, h)
@@ -124,6 +124,7 @@ class Solver:
             # Contacts take priority over soft travel limits, but never move pins.
             if contact is not None:
                 contact.project(x, old, self.free, s.friction)
+            yield old
             np.subtract(x, old, out=vel)
             vel /= h
         if not (np.isfinite(x).all() and np.isfinite(vel).all()):

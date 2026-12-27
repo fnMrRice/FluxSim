@@ -1,5 +1,6 @@
 """Blender bridge: evaluate source -> project in world space -> write to a separate mesh."""
 import time
+import math
 import traceback
 import bpy
 import numpy as np
@@ -27,8 +28,7 @@ def indices(collection, prop, width):
     return a
 
 
-def topology(mesh, edges):
-    tris = indices(mesh.loop_triangles, 'vertices', 3)
+def topology(mesh, edges, tris):
     counts = indices(mesh.polygons, 'loop_total', 1).ravel()
     start = indices(mesh.polygons, 'loop_start', 1).ravel()[counts == 4]
     loops = indices(mesh.loops, 'vertex_index', 1).ravel()
@@ -97,12 +97,12 @@ class Body:
         if len(mesh.vertices) > 250000:
             raise ValueError("求值后超过 25 万顶点，请先关闭细分或使用低模代理")
         self.edges = indices(mesh.edges, 'vertices', 2)
+        self.triangles = indices(mesh.loop_triangles, 'vertices', 3)
         self.counts = (len(mesh.vertices), len(mesh.edges), len(mesh.polygons), len(mesh.loops))
-        self.solver = Solver(coords(obj), topology(mesh, self.edges))
+        self.solver = Solver(coords(obj), topology(mesh, self.edges, self.triangles))
         self.groups = None
         self.prepare(obj)
         self.preview = None
-        self.ms = 0.
 
     def prepare(self, obj):
         s = self.source.fluxsim
@@ -140,8 +140,7 @@ class Body:
         except (ReferenceError, RuntimeError, AttributeError):
             pass
 
-    def update(self, scene, dg, dt, reset=False):
-        t0 = time.perf_counter()
+    def begin(self, scene, dg, dt, steps, reset):
         src = self.source
         if src.mode != 'OBJECT':
             raise ValueError("请先结束模拟再编辑网格")
@@ -155,19 +154,85 @@ class Body:
         goal = coords(obj)
         if reset:
             self.solver.reset(goal)
-        else:
-            gravity = ((scene.gravity if scene.use_gravity else (0., 0., 0.))
-                       if s.use_scene_gravity else s.gravity)
-            acc = np.asarray(gravity, np.float32) * s.gravity_scale + np.asarray(s.wind, np.float32)
-            if s.collider == src or (s.collider and s.collider.get('_flux_preview')):
-                raise ValueError("请选其他物体作为碰撞体")
-            contact = make_contact(s, dg) if s.collider or s.floor_enabled else None
-            self.solver.advance(s, goal, dt, acc, contact)
+            return None
+        gravity = ((scene.gravity if scene.use_gravity else (0., 0., 0.))
+                   if s.use_scene_gravity else s.gravity)
+        acc = np.asarray(gravity, np.float32) * s.gravity_scale + np.asarray(s.wind, np.float32)
+        if s.collider == src or (s.collider and s.collider.get('_flux_preview')):
+            raise ValueError("请选其他物体作为碰撞体")
+        self.contact = make_contact(s, dg) if s.collider or s.floor_enabled else None
+        return self.solver.integrate(s, goal, dt, acc, self.contact, steps)
+
+    def finish(self):
         if self.preview is not None:
             if not self.preview.get('_flux_preview') or self.preview.mode != 'OBJECT':
                 raise ValueError("预览副本状态已改变")
             write(self.preview.data, self.solver.x)
-        elapsed = (time.perf_counter() - t0) * 1000.
+
+
+def compute_device(p):
+    import warp as wp
+    wp.init()
+    if p.compute == 'CPU':
+        return 'cpu'
+    if wp.is_cuda_available():
+        return 'cuda:0'
+    if p.compute == 'CUDA':
+        raise ValueError("CUDA 不可用，请将体积与接触设为自动或 CPU")
+    return 'cpu'
+
+
+class Simulation:
+    """Advance all coupled objects to the same time before resolving mutual contacts."""
+    def __init__(self):
+        self.contacts = self.key = None
+        self.device = ''
+        self.ms = 0.
+
+    def advance(self, bodies, scene, dg, dt, reset=False):
+        start = time.perf_counter()
+        p = scene.fluxsim_play
+        configs = [b.source.fluxsim for b in bodies]
+        mutual = len(bodies) > 1 and p.mutual
+        enabled = mutual or any(s.self_collision for s in configs)
+        minimum = max(1, math.ceil(dt * 60. - 1e-6))
+        counts = [max(minimum, s.substeps) for s in configs]
+        if enabled:
+            counts = [max(counts)] * len(bodies)
+            self.device = compute_device(p)
+            key = (self.device, tuple(id(b) for b in bodies))
+            if self.key != key:
+                from .surface_contacts import SurfaceContacts
+                self.contacts = SurfaceContacts([b.triangles for b in bodies],
+                                                [b.edges for b in bodies], self.device)
+                self.key = key
+        else:
+            self.device = ''
+            self.contacts = self.key = None
+        streams = [b.begin(scene, dg, dt, steps, reset) for b, steps in zip(bodies, counts)]
+        if not reset and enabled:
+            xs = [b.solver.x for b in bodies]
+            weights = [b.solver.mobility / s.contact_mass for b, s in zip(bodies, configs)]
+            args = (weights, [s.self_collision for s in configs], [mutual] * len(bodies),
+                    [s.contact_radius for s in configs], [s.friction for s in configs],
+                    p.contact_iterations)
+            for _ in range(counts[0]):
+                old = [next(stream) for stream in streams]
+                self.contacts.project(xs, old, *args)
+                for b, prev, s in zip(bodies, old, configs):
+                    if b.contact is not None:
+                        b.contact.project(b.solver.x, prev, b.solver.free, s.friction)
+            # Resume the final yield to reconstruct the last velocities and target pose.
+            for stream in streams:
+                if next(stream, None) is not None:
+                    raise RuntimeError("子步同步错误")
+        elif not reset:
+            for stream in streams:
+                for _ in stream:
+                    pass
+        for b in bodies:
+            b.finish()
+        elapsed = (time.perf_counter() - start) * 1000.
         self.ms = self.ms * .85 + elapsed * .15 if self.ms else elapsed
 
 
@@ -185,6 +250,7 @@ class Manager:
         if not sources or ctx.mode != 'OBJECT':
             raise ValueError("请在物体模式下选择网格")
         self.scene, self.layer = ctx.scene, ctx.view_layer
+        self.simulation = Simulation()
         self.index = 0
         self.message = ''
         self.paused = False
@@ -206,8 +272,7 @@ class Manager:
 
     def step(self, ctx, dt, reset=False):
         dg = ctx.evaluated_depsgraph_get()
-        for body in self.bodies:
-            body.update(self.scene, dg, dt, reset)
+        self.simulation.advance(self.bodies, self.scene, dg, dt, reset)
         self.frame = self.scene.frame_current
 
     def stop(self, from_tick=False):
@@ -216,6 +281,7 @@ class Manager:
         for body in reversed(self.bodies):
             body.detach()
         self.bodies.clear()
+        self.simulation = None
         self.scene = self.layer = None
         self.index = 0
 
@@ -307,6 +373,7 @@ def bake(ctx, src):
     try:
         scene.frame_set(lo)
         b = Body(src, ctx.evaluated_depsgraph_get())
+        sim = Simulation()
         if len(b.solver.x) * (hi-lo+1) > 16000000:
             raise ValueError("形态键缓存过大，请缩短区间或减少顶点")
         obj = clone(ctx, src, " · Flux 烘焙")
@@ -320,7 +387,7 @@ def bake(ctx, src):
         for f in range(lo, hi+1):
             if f != lo:
                 scene.frame_set(f)
-                b.update(scene, ctx.evaluated_depsgraph_get(), dt)
+                sim.advance([b], scene, ctx.evaluated_depsgraph_get(), dt)
                 key = obj.shape_key_add(name=f"Flux {f}", from_mix=False)
                 key.interpolation = 'KEY_LINEAR'
                 key.data.foreach_set('co', b.solver.x.ravel())

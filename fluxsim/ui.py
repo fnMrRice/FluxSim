@@ -256,8 +256,10 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
                 r.label(text=obj.name, icon='MESH_DATA')
             box = ui.box()
             rate = "已暂停" if live.paused else f"{live.fps:.0f} Hz"
-            box.label(text=f"{len(b.solver.x):,} 点   ·   {b.ms:.2f} ms   ·   {rate}")
+            box.label(text=f"{len(b.solver.x):,} 点   ·   {live.simulation.ms:.2f} ms   ·   {rate}")
             box.label(text=b.solver.backend.name, icon='CHECKMARK')
+            if live.simulation.device:
+                box.label(text="接触 · " + live.simulation.device.upper())
             r = box.row(align=True)
             r.scale_y = 1.25
             button(r, 'PAUSE', '继续' if live.paused else '暂停', 'PLAY' if live.paused else 'PAUSE')
@@ -293,6 +295,12 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
         ui.row().prop(s, 'algorithm', expand=True)
         ui.prop(s, 'backend', text='')
         ui.prop(p, 'sync')
+        ui.prop(s, 'self_collision')
+        ui.prop(p, 'mutual')
+        if p.mutual and not live.bodies:
+            ui.label(text="多选模拟网格，点「全部所选」")
+        if s.self_collision or p.mutual:
+            ui.prop(p, 'compute')
         box = section(ui, 'material', '材质与回弹', False)
         if box:
             for k in ('stretch', 'shear', 'bend'):
@@ -323,8 +331,13 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             box.prop(s, 'gravity_scale')
             box.prop(s, 'wind')
             box.prop(s, 'impulse')
-        box = section(ui, 'contact', '碰撞')
+        box = section(ui, 'contact', '接触与碰撞')
         if box:
+            if s.self_collision or p.mutual:
+                box.prop(s, 'contact_radius')
+                if p.mutual:
+                    box.prop(s, 'contact_mass')
+                box.prop(p, 'contact_iterations')
             box.prop(s, 'floor_enabled')
             if s.floor_enabled:
                 box.prop(s, 'floor_z')
@@ -333,6 +346,7 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
                 box.prop(s, 'collision_mode')
             if s.floor_enabled or s.collider:
                 box.prop(s, 'margin')
+            if s.floor_enabled or s.collider or s.self_collision or p.mutual:
                 box.prop(s, 'friction', slider=True)
         box = section(ui, 'quality', '精度与速度')
         if box:

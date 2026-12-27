@@ -76,6 +76,12 @@ class FLUXSIM_PG_Settings(bpy.types.PropertyGroup):
     impulse: FloatVectorProperty(name="测试速度", default=(0., 0., 1.25), subtype='XYZ', unit='VELOCITY',
                                  description="点击轻推时施加的一次性速度，不写入烘焙")
     floor_enabled: BoolProperty(name="地面", default=False)
+    self_collision: BoolProperty(name="自碰撞", default=False,
+                                 description="排除一环邻点，在同一网格内求解顶点与三角面的接触")
+    contact_radius: FloatProperty(name="接触半径", min=.00001, soft_max=.025, default=.004,
+                                  unit='LENGTH', precision=5, description="两侧接触半径相加得到表面间距")
+    contact_mass: FloatProperty(name="相对质量", min=.01, max=1000., soft_max=20., default=1.,
+                                description="值越大，接触时越难被推动。固定点始终跟随动画")
     floor_z: FloatProperty(name="地面高度", unit='LENGTH', default=0.)
     collider: PointerProperty(name="碰撞体", type=bpy.types.Object, poll=_collider)
     collision_mode: EnumProperty(name="形状", items=[
@@ -86,6 +92,13 @@ class FLUXSIM_PG_Settings(bpy.types.PropertyGroup):
 
 
 class FLUXSIM_PG_Playback(bpy.types.PropertyGroup):
+    mutual: BoolProperty(name="所选网格互撞", default=False,
+                         description="使用「全部所选」同步求解，布料和皮肤相互传递接触反力")
+    contact_iterations: IntProperty(name="接触迭代", min=1, max=16, default=3)
+    compute: EnumProperty(name="体积与接触", items=[
+        ('AUTO', '自动 · 优先 CUDA', '检测到兼容显卡时使用 CUDA，否则使用 Warp CPU'),
+        ('CUDA', 'Warp CUDA', '使用第一张 NVIDIA CUDA 显卡'),
+        ('CPU', 'Warp CPU', '使用 CPU 执行体积与接触内核')], default='AUTO')
     fps: IntProperty(name="目标帧率", default=60, min=10, max=120)
     sync: BoolProperty(name="跟随时间轴", default=False,
                        description="仅在时间轴前进时解算。回退或跳转过多时重置。关闭则持续实时预览")
