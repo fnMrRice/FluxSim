@@ -1,7 +1,6 @@
 """Couple an animated surface to a tetrahedral solid with persistent interior DOFs."""
 import numpy as np
 from .tetmesh import TetMesh
-from .fem import FEM
 
 
 class Volume:
@@ -17,9 +16,15 @@ class Volume:
         if key == self.material_key:
             return
         g = self.grid
+        if device.startswith('warp:'):
+            from .fem import FEM
+        else:
+            from .native_fem import FEM
         self.mobility = np.clip(g.sample(solver.mobility), 0., 1.)
         self.fixed = self.mobility < 1.e-5
-        self.kernel = FEM(g.rest, g.tets, self.mobility, g.sample(solver.local), device)
+        self.kernel = FEM(g.rest, g.tets, self.mobility, g.sample(solver.local), device.removeprefix('warp:'))
+        if device.startswith('warp:'):
+            self.kernel.name = self.kernel.name.replace("· ", "· Warp ")
         self.frequency2 = g.sample(solver.frequency2[:, 0])[:, None]
         self.limit = g.sample(solver.limit)
         self.material_key = key

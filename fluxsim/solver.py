@@ -5,16 +5,19 @@ from . import cpu
 
 
 def make_backend(key, pairs, offsets, mobility):
-    if key in ('CUDA', 'WGPU') and len(offsets) > 257:
+    if key in ('CUDA', 'WARP_CUDA', 'WGPU') and len(offsets) > 257:
         raise ValueError("顶点连接度过高，请改用 C++ CPU 或优化拓扑")
     if key == 'CPU':
         return cpu.Backend(pairs, offsets, mobility)
     if key == 'WGPU':
         from . import webgpu_backend
         return webgpu_backend.Backend(pairs, offsets, mobility)
-    if key in ('CUDA', 'WARP_CPU'):
+    if key == 'CUDA':
+        from .compute import CudaEdges
+        return CudaEdges(pairs, offsets, mobility)
+    if key in ('WARP_CUDA', 'WARP_CPU'):
         from . import warp_backend
-        return warp_backend.Backend(pairs, offsets, mobility, 'cuda:0' if key == 'CUDA' else 'cpu')
+        return warp_backend.Backend(pairs, offsets, mobility, 'cuda:0' if key == 'WARP_CUDA' else 'cpu')
     raise ValueError("未知计算后端")
 
 

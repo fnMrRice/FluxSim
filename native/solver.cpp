@@ -3,6 +3,10 @@
 #include <cmath>
 #include <vector>
 #include <algorithm>
+#include "common.h"
+#include "edges.h"
+#include "volume.h"
+#include "contact.h"
 #ifdef _WIN32
 #include <intrin.h>
 #define API extern "C" __declspec(dllexport)

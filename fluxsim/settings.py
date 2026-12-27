@@ -1,6 +1,13 @@
 import bpy
+from pathlib import Path
 from bpy.props import (BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty,
                        IntProperty, PointerProperty, StringProperty)
+
+HAS_WARP = Path(__file__).with_name('warp_backend.py').is_file()
+WARP_BACKENDS = [
+    ('WARP_CUDA', 'Warp CUDA', '使用 NVIDIA Warp 的 CUDA 内核', 10),
+    ('WARP_CPU', 'Warp CPU', '使用 NVIDIA Warp 的 CPU 内核', 11),
+] if HAS_WARP else []
 
 # stretch, shear, bend, pose stiffness (Hz), drag, max travel, gravity, follow rest lengths.
 PRESETS = {
@@ -53,10 +60,10 @@ class FLUXSIM_PG_Settings(bpy.types.PropertyGroup):
         ('XPBD', 'XPBD', '用柔顺度和子步内累积的约束乘子控制弹性'),
         ('PBD', 'PBD', '直接修正位置，刚度随迭代次数而变化')], default='XPBD')
     backend: EnumProperty(name="计算后端", items=[
-        ('CPU', 'CPU · C++', '本机原生求解，适合中小网格'),
-        ('CUDA', 'CUDA · NVIDIA Warp', 'Warp 编译的 CUDA 内核，需要 NVIDIA 显卡'),
-        ('WGPU', 'WebGPU · wgpu', '通过 WebGPU 计算着色器执行距离约束'),
-        ('WARP_CPU', 'CPU · NVIDIA Warp', 'Warp 的 CPU 内核，可用于对比')], default='CPU')
+        ('CPU', 'CPU · C++', '本机原生求解，适合中小网格', 0),
+        ('CUDA', 'CUDA · 原生', '预编译的 GPU 约束内核与 CUDA 计算图', 1),
+        ('WGPU', 'WebGPU · wgpu', '通过 WebGPU 计算着色器执行距离约束', 2),
+        *WARP_BACKENDS], default='CPU')
     substeps: IntProperty(name="子步", default=3, min=1, max=24, soft_max=10,
                           description="每次更新的时间细分；大时间步会自动增加子步")
     iterations: IntProperty(name="约束迭代", default=5, min=1, max=40, soft_max=15)
@@ -108,9 +115,10 @@ class FLUXSIM_PG_Playback(bpy.types.PropertyGroup):
                          description="使用「全部所选」同步求解，布料和皮肤相互传递接触反力")
     contact_iterations: IntProperty(name="接触迭代", min=1, max=16, default=3)
     compute: EnumProperty(name="体积与接触", items=[
-        ('AUTO', '自动 · 优先 CUDA', '检测到兼容显卡时使用 CUDA，否则使用 Warp CPU'),
-        ('CUDA', 'Warp CUDA', '使用第一张 NVIDIA CUDA 显卡'),
-        ('CPU', 'Warp CPU', '使用 CPU 执行体积与接触内核')], default='AUTO')
+        ('AUTO', '自动 · 优先 CUDA', '优先使用原生 CUDA，也支持原生 CPU', 0),
+        ('CUDA', 'CUDA · 原生', '使用第一张支持 CUDA 的 NVIDIA 显卡', 1),
+        ('CPU', 'CPU · C++', '使用原生 C++ 执行体积与接触内核', 2),
+        *WARP_BACKENDS], default='AUTO')
     fps: IntProperty(name="目标帧率", default=60, min=10, max=120)
     sync: BoolProperty(name="跟随时间轴", default=False,
                        description="仅在时间轴前进时解算。回退或跳转过多时重置。关闭则持续实时预览")

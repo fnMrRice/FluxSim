@@ -182,15 +182,13 @@ class Body:
 
 
 def compute_device(p):
-    import warp as wp
-    wp.init()
-    if p.compute == 'CPU':
-        return 'cpu'
-    if wp.is_cuda_available():
-        return 'cuda:0'
+    from . import compute
+    if p.compute.startswith('WARP_'):
+        return 'warp:cuda:0' if p.compute == 'WARP_CUDA' else 'warp:cpu'
     if p.compute == 'CUDA':
-        raise ValueError("CUDA 不可用，请将体积与接触设为自动或 CPU")
-    return 'cpu'
+        compute.driver()
+        return 'cuda:0'
+    return 'cuda:0' if p.compute == 'AUTO' and compute.available() else 'cpu'
 
 
 class Simulation:
@@ -213,9 +211,12 @@ class Simulation:
             self.device = compute_device(p)
             key = (self.device, tuple(id(b) for b in bodies))
             if self.key != key:
-                from .surface_contacts import SurfaceContacts
+                if self.device.startswith('warp:'):
+                    from .surface_contacts import SurfaceContacts
+                else:
+                    from .native_contacts import SurfaceContacts
                 self.contacts = SurfaceContacts([b.triangles for b in bodies],
-                                                [b.edges for b in bodies], self.device)
+                                                [b.edges for b in bodies], self.device.removeprefix('warp:'))
                 self.key = key
         else:
             self.device = ''
