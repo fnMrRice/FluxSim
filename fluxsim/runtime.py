@@ -8,6 +8,7 @@ from bpy.app.handlers import persistent
 from .solver import Solver
 from .topology import build_constraints
 from .collisions import make_contact
+from .bake_keys import animate
 
 
 def coords(obj):
@@ -401,9 +402,8 @@ def bake(ctx, src):
                 key = obj.shape_key_add(name=f"Flux {f}", from_mix=False)
                 key.interpolation = 'KEY_LINEAR'
                 key.data.foreach_set('co', b.solver.x.ravel())
-            keys.eval_time = keys.key_blocks[-1].frame
-            keys.keyframe_insert(data_path='eval_time', frame=f)
             wm.progress_update(f)
+        animate(obj, lo, hi)
         return obj
     except Exception:
         remove_copy(obj)
