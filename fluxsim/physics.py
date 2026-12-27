@@ -174,6 +174,46 @@ def change_cache(op, context, free):
     return {'FINISHED'}
 
 
+class FLUXSIM_OT_WarmLoop(bpy.types.Operator):
+    bl_idname = 'fluxsim.warm_loop'
+    bl_label = "预热循环缓存"
+    bl_description = "用 Blender 计算当前点缓存至播放末帧，返回原帧；保留编辑能力"
+    kind: EnumProperty(items=SIMULATIONS)
+
+    @classmethod
+    def poll(cls, context):
+        return mesh_ready(context) and not context.screen.is_animation_playing
+
+    def execute(self, context):
+        md = modifier(context.active_object, self.kind)
+        if not md or not md.show_viewport or cache_locked(md.point_cache):
+            self.report({'WARNING'}, "请启用未烘焙的原生模拟")
+            return {'CANCELLED'}
+        scene, cache = context.scene, md.point_cache
+        start, end = ((scene.frame_preview_start, scene.frame_preview_end)
+                      if scene.use_preview_range else (scene.frame_start, scene.frame_end))
+        if cache.frame_start > start or cache.frame_end < end or end <= start:
+            self.report({'WARNING'}, f"请让缓存覆盖播放范围 {start} – {end}")
+            return {'CANCELLED'}
+        original = scene.frame_current, scene.frame_subframe
+        try:
+            # Blender's "Calculate to Frame" is scoped to this point cache.
+            # Unlike playback, it does not skip frames to maintain audio sync.
+            scene.frame_current = end
+            with context.temp_override(point_cache=cache):
+                if not bpy.ops.ptcache.bake.poll():
+                    self.report({'WARNING'}, "当前点缓存不可计算")
+                    return {'CANCELLED'}
+                result = bpy.ops.ptcache.bake(bake=False)
+        finally:
+            scene.frame_set(original[0], subframe=original[1])
+        if 'FINISHED' not in result or cache.is_outdated or not cache.info:
+            self.report({'WARNING'}, "缓存未就绪，请检查上游动画或直接烘焙")
+            return {'CANCELLED'}
+        self.report({'INFO'}, cache.info)
+        return {'FINISHED'}
+
+
 class FLUXSIM_OT_Bake(bpy.types.Operator):
     bl_idname = 'fluxsim.bake'
     bl_label = "烘焙当前模拟"
@@ -205,4 +245,5 @@ class FLUXSIM_OT_FreeBake(bpy.types.Operator):
         return change_cache(self, context, True)
 
 
-CLASSES = (FLUXSIM_OT_AddPhysics, FLUXSIM_OT_SkinRegion, FLUXSIM_OT_Bake, FLUXSIM_OT_FreeBake)
+CLASSES = (FLUXSIM_OT_AddPhysics, FLUXSIM_OT_SkinRegion, FLUXSIM_OT_WarmLoop,
+           FLUXSIM_OT_Bake, FLUXSIM_OT_FreeBake)

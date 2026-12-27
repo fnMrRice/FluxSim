@@ -10,9 +10,13 @@ def register():
         bpy.utils.register_class(cls)
     bpy.types.Object.fluxsim_skin = bpy.props.PointerProperty(type=skin.FLUXSIM_PG_Tissue)
     bpy.types.PHYSICS_PT_add.append(tissue_ui.draw_skin_button)
+    bpy.types.PHYSICS_PT_cloth_cache.append(ui.draw_loop)
+    bpy.types.PHYSICS_PT_softbody_cache.append(ui.draw_loop)
 
 
 def unregister():
+    bpy.types.PHYSICS_PT_softbody_cache.remove(ui.draw_loop)
+    bpy.types.PHYSICS_PT_cloth_cache.remove(ui.draw_loop)
     bpy.types.PHYSICS_PT_add.remove(tissue_ui.draw_skin_button)
     del bpy.types.Object.fluxsim_skin
     for cls in reversed(CLASSES):

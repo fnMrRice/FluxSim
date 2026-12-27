@@ -22,6 +22,21 @@ class FLUXSIM_OT_Properties(bpy.types.Operator):
         return {'CANCELLED'}
 
 
+def loop_controls(layout, md):
+    cache = md.point_cache
+    if cache.is_outdated:
+        layout.label(text="缓存已失效", icon='ERROR')
+    if not cache_locked(cache):
+        layout.operator("fluxsim.warm_loop", icon='TIME').kind = md.type
+
+
+def draw_loop(self, context):
+    if context.object and context.object == context.active_object:
+        md = context.cloth if isinstance(self, bpy.types.PHYSICS_PT_cloth_cache) else context.soft_body
+        if md:
+            loop_controls(self.layout, md)
+
+
 def draw_cache(layout, md):
     cache = md.point_cache
     box = layout.box()
@@ -30,6 +45,9 @@ def draw_cache(layout, md):
     row.enabled = not cache_locked(cache)
     row.prop(cache, 'frame_start', text="起始")
     row.prop(cache, 'frame_end', text="结束")
+    if cache.info:
+        box.label(text=cache.info)
+    loop_controls(box, md)
     if cache.use_external:
         box.label(text="使用外部缓存", icon='LINKED')
     elif cache.is_baking:
