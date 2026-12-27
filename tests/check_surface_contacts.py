@@ -6,9 +6,14 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault('WARP_CACHE_PATH', str(ROOT / 'build' / 'warp_contact_cache'))
-sys.path[:0] = [str(ROOT / 'build' / 'deps'), str(ROOT / 'fluxsim')]
-import warp as wp
-from surface_contacts import SurfaceContacts
+if '--native' in sys.argv:
+    sys.path.insert(0, str(ROOT))
+    from fluxsim.native_contacts import SurfaceContacts
+    from fluxsim.compute import available
+else:
+    sys.path[:0] = [str(ROOT / 'build' / 'deps'), str(ROOT / 'fluxsim')]
+    from warp import is_cuda_available as available
+    from surface_contacts import SurfaceContacts
 
 FACET = np.array([[0, 1, 2]], np.int32)
 XYZ = np.array([[-1., -1., 0.], [1., -1., 0.], [0., 2., 0.]], np.float32)
@@ -119,7 +124,7 @@ def run(device):
 
 if __name__ == '__main__':
     ref = run('cpu')
-    if wp.is_cuda_available():
+    if available():
         gpu = run('cuda:0')
         np.testing.assert_allclose(gpu, ref, atol=1.e-5, rtol=0.)
         print(f'CONTACTS_CUDA_OK max_abs_error={np.max(np.abs(gpu - ref)):.7g}')
