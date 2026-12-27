@@ -1,0 +1,356 @@
+"""FluxSim viewport controls."""
+import time
+import traceback
+import bpy
+import bmesh
+from bpy.props import StringProperty, EnumProperty, BoolProperty
+from .settings import apply_preset, PRESETS
+from . import runtime
+from .runtime import manager as live
+from .demos import create_demo
+
+
+def driver(ctx):
+    if live.current:
+        return live.current.source
+    obj = ctx.active_object
+    if obj and obj.type == 'MESH' and not obj.get('_flux_preview'):
+        return obj
+    return None
+
+
+def fail(op, exc):
+    traceback.print_exc()
+    op.report({'ERROR'}, (str(exc) or type(exc).__name__)[:220])
+    return {'CANCELLED'}
+
+
+class FLUXSIM_OT_Start(bpy.types.Operator):
+    bl_idname = 'fluxsim.start'
+    bl_label = '开始实时预览'
+    bl_description = '创建独立预览网格，暂时隐藏源物体；停止时自动还原'
+    multi: BoolProperty(default=False)
+
+    def execute(self, context):
+        try:
+            src = context.active_object
+            if not src or src.type != 'MESH':
+                raise ValueError("请先选择一个网格")
+            objects = [src]
+            if self.multi:
+                objects += [o for o in context.selected_objects if o != src and o.type == 'MESH']
+            live.start(context, objects)
+            runtime.redraw()
+        except Exception as exc:
+            return fail(self, exc)
+        return {'FINISHED'}
+
+
+class FLUXSIM_OT_Control(bpy.types.Operator):
+    bl_idname = 'fluxsim.control'
+    bl_label = '预览控制'
+    action: StringProperty()
+
+    @classmethod
+    def poll(cls, context):
+        return bool(live.bodies)
+
+    def execute(self, context):
+        try:
+            a = self.action
+            if a == 'STOP':
+                live.stop()
+            elif a == 'PAUSE':
+                live.paused = not live.paused
+                live.last = time.perf_counter()
+            elif a in {'STEP', 'RESET'}:
+                if a == 'STEP':
+                    live.paused = True
+                p = context.scene.fluxsim_play
+                live.step(context, p.speed / p.fps, reset=(a == 'RESET'))
+            elif a == 'PUSH':
+                body = live.current
+                body.solver.kick(body.source.fluxsim.impulse)
+                if live.paused or context.scene.fluxsim_play.sync:
+                    p = context.scene.fluxsim_play
+                    live.step(context, p.speed / p.fps)
+            elif a in {'PREV', 'NEXT'}:
+                live.index = (live.index + (1 if a == 'NEXT' else -1)) % len(live.bodies)
+            runtime.redraw()
+        except Exception as exc:
+            live.stop()
+            return fail(self, exc)
+        return {'FINISHED'}
+
+
+class FLUXSIM_OT_Preset(bpy.types.Operator):
+    bl_idname = 'fluxsim.preset'
+    bl_label = '应用材质预设'
+    bl_description = '调整材质、跟随和重力，不改变后端、顶点组或碰撞体'
+    preset: StringProperty()
+
+    def execute(self, context):
+        apply_preset(driver(context).fluxsim, self.preset)
+        return {'FINISHED'}
+
+
+class FLUXSIM_OT_Assign(bpy.types.Operator):
+    bl_idname = 'fluxsim.assign'
+    bl_label = '赋权给选中顶点'
+    bl_description = '写入指定组。未指定组则新建；新建软硬组的其他顶点为 0.5'
+    bl_options = {'UNDO'}
+    target: EnumProperty(items=[('PIN', '固定', ''), ('HARD', '软硬', '')])
+
+    @classmethod
+    def poll(cls, context):
+        return not live.bodies and context.mode == 'EDIT_MESH' and context.active_object is not None
+
+    def execute(self, context):
+        obj = context.active_object
+        s = obj.fluxsim
+        hard = self.target == 'HARD'
+        prop = 'hardness_group' if hard else 'pin_group'
+        bm = bmesh.from_edit_mesh(obj.data)
+        if not any(v.select for v in bm.verts):
+            self.report({'WARNING'}, "请先选中顶点")
+            return {'CANCELLED'}
+        g = obj.vertex_groups.get(getattr(s, prop))
+        if g and g.lock_weight:
+            self.report({'ERROR'}, "顶点组已锁定")
+            return {'CANCELLED'}
+        new = not g
+        if new:
+            g = obj.vertex_groups.new(name="Flux · 软硬" if hard else "Flux · 固定")
+            setattr(s, prop, g.name)
+        layer = bm.verts.layers.deform.verify()
+        for v in bm.verts:
+            if v.select:
+                v[layer][g.index] = s.paint_weight
+            elif hard and new:
+                v[layer][g.index] = .5
+        bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
+        obj.vertex_groups.active_index = g.index
+        self.report({'INFO'}, f"{g.name} ← {s.paint_weight:.2f}")
+        return {'FINISHED'}
+
+
+class FLUXSIM_OT_Demo(bpy.types.Operator):
+    bl_idname = 'fluxsim.demo'
+    bl_label = '新建示例'
+    bl_options = {'UNDO'}
+    kind: EnumProperty(items=[('CLOTH','落布',''), ('FOLLOW','裙摆',''), ('SKIN','软垫','')])
+
+    @classmethod
+    def poll(cls, context):
+        return not live.bodies and context.mode == 'OBJECT'
+
+    def execute(self, context):
+        try:
+            create_demo(context, self.kind)
+            if context.area and context.area.type == 'VIEW_3D':
+                region = next(r for r in context.area.regions if r.type == 'WINDOW')
+                with context.temp_override(region=region):
+                    if bpy.ops.view3d.view_selected.poll():
+                        bpy.ops.view3d.view_selected()
+            self.report({'INFO'}, "点击「开始预览」" + ("，再按空格播放动画" if self.kind != 'CLOTH' else ""))
+        except Exception as exc:
+            return fail(self, exc)
+        return {'FINISHED'}
+
+
+class FLUXSIM_OT_Bake(bpy.types.Operator):
+    bl_idname = 'fluxsim.bake'
+    bl_label = '烘焙到新副本'
+    bl_description = '从所选区间首帧重算，输出绝对形态键；暂时隐藏源物体的视图显示'
+    bl_options = {'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return not live.bodies and context.mode == 'OBJECT' and driver(context) is not None
+
+    def execute(self, context):
+        try:
+            src = driver(context)
+            baked = runtime.bake(context, src)
+            src.hide_set(True)
+            baked.select_set(True)
+            context.view_layer.objects.active = baked
+            self.report({'INFO'}, "副本已生成；默认仍渲染原件，可在面板中切换")
+        except Exception as exc:
+            return fail(self, exc)
+        return {'FINISHED'}
+
+
+class FLUXSIM_OT_Baked(bpy.types.Operator):
+    bl_idname = 'fluxsim.baked'
+    bl_label = '切换烘焙显示'
+    bl_options = {'UNDO'}
+    render: BoolProperty()
+
+    def execute(self, context):
+        obj = context.active_object
+        src = obj.get('_flux_baked_from')
+        if not src or context.view_layer.objects.get(src.name) != src:
+            return {'CANCELLED'}
+        if self.render:
+            obj.hide_render = not obj.hide_render
+            src.hide_render = not obj.hide_render
+        else:
+            obj.hide_set(True)
+            src.hide_set(False)
+            src.select_set(True)
+            context.view_layer.objects.active = src
+        return {'FINISHED'}
+
+
+def section(layout, ident, title, closed=True):
+    head, body = layout.panel("FLUXSIM_PT_" + ident, default_closed=closed)
+    head.label(text=title)
+    return body
+
+
+def button(row, action, text, icon='NONE'):
+    row.operator("fluxsim.control", text=text, icon=icon).action = action
+
+
+class FLUXSIM_PT_Main(bpy.types.Panel):
+    bl_label = "FluxSim  ·  实时物理"
+    bl_idname = "FLUXSIM_PT_main"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = 'FluxSim'
+
+    def draw(self, context):
+        ui = self.layout
+        ui.use_property_decorate = False
+        obj = driver(context)
+        p = context.scene.fluxsim_play
+        if not live.bodies:
+            if live.message:
+                box = ui.box()
+                box.alert = True
+                for i in range(0, min(100, len(live.message)), 22):
+                    box.label(text=live.message[i:i+22])
+            row = ui.row(align=True)
+            row.enabled = context.mode == 'OBJECT'
+            for k, label in (('CLOTH', '落布'), ('FOLLOW', '裙摆'), ('SKIN', '软垫')):
+                row.operator("fluxsim.demo", text=label, icon='ADD').kind = k
+        if not obj:
+            ui.label(text="选择网格，或创建上方示例", icon='INFO')
+            return
+        s = obj.fluxsim
+        if not live.bodies and obj.get('_flux_baked_from'):
+            ui.label(text=obj.name, icon='SHAPEKEY_DATA')
+            ui.label(text="渲染：原件" if obj.hide_render else "渲染：烘焙副本")
+            ui.operator("fluxsim.baked", text="切换渲染对象").render = True
+            ui.operator("fluxsim.baked", text="返回原件").render = False
+            return
+        if live.current:
+            b = live.current
+            r = ui.row(align=True)
+            if len(live.bodies) > 1:
+                button(r, 'PREV', '', 'TRIA_LEFT')
+                r.label(text=f"{live.index+1}/{len(live.bodies)}  {obj.name}")
+                button(r, 'NEXT', '', 'TRIA_RIGHT')
+            else:
+                r.label(text=obj.name, icon='MESH_DATA')
+            box = ui.box()
+            rate = "已暂停" if live.paused else f"{live.fps:.0f} Hz"
+            box.label(text=f"{len(b.solver.x):,} 点   ·   {b.ms:.2f} ms   ·   {rate}")
+            box.label(text=b.solver.backend.name, icon='CHECKMARK')
+            r = box.row(align=True)
+            r.scale_y = 1.25
+            button(r, 'PAUSE', '继续' if live.paused else '暂停', 'PLAY' if live.paused else 'PAUSE')
+            button(r, 'STOP', '停止还原', 'CANCEL')
+            r = box.row(align=True)
+            button(r, 'STEP', '单步')
+            button(r, 'RESET', '重置')
+            button(r, 'PUSH', '轻推')
+            if p.sync:
+                box.label(text="按空格播放时间轴", icon='TIME')
+        else:
+            ui.label(text=obj.name, icon='MESH_DATA')
+            if context.mode == 'OBJECT':
+                r = ui.row(align=True)
+                r.scale_y = 1.4
+                r.operator("fluxsim.start", text='开始预览', icon='PLAY')
+                if sum(o.type == 'MESH' for o in context.selected_objects) > 1:
+                    r.operator("fluxsim.start", text='全部所选').multi = True
+            elif context.mode == 'EDIT_MESH':
+                box = ui.box()
+                box.label(text="选中顶点 · 设权重", icon='GROUP_VERTEX')
+                box.prop(s, 'paint_weight', slider=True)
+                r = box.row(align=True)
+                r.operator('fluxsim.assign', text="写入固定组").target = 'PIN'
+                r.operator('fluxsim.assign', text="写入软硬组").target = 'HARD'
+            else:
+                ui.label(text="预览需切回物体模式")
+        ui.row().prop(s, 'mode', expand=True)
+        r = ui.row(align=True)
+        for ident, preset in PRESETS.items():
+            if preset[1] == s.mode:
+                r.operator("fluxsim.preset", text=preset[0]).preset = ident
+        ui.row().prop(s, 'algorithm', expand=True)
+        ui.prop(s, 'backend', text='')
+        ui.prop(p, 'sync')
+        box = section(ui, 'material', '材质与回弹', False)
+        if box:
+            for k in ('stretch', 'shear', 'bend'):
+                box.prop(s, k, slider=True)
+            for k in ('follow_hz','damping','max_offset'):
+                box.prop(s, k)
+            box.prop(s, 'pose_rest', slider=True)
+        box = section(ui, 'maps', '动画跟随与局部软硬', False)
+        if box:
+            box.prop_search(s, 'pin_group', obj, 'vertex_groups')
+            if s.pin_group:
+                box.prop(s, 'pin_strength', slider=True)
+                box.prop(s, 'invert_pin')
+            box.prop_search(s, 'hardness_group', obj, 'vertex_groups')
+            if s.hardness_group:
+                box.prop(s, 'soft_scale')
+                box.prop(s, 'hard_scale')
+            if not live.bodies:
+                box.label(text="编辑模式选点赋值，或权重绘制")
+            box.label(text="固定：1 跟随   ·   软硬：1 偏硬")
+        box = section(ui, 'gravity', '重力与外力')
+        if box:
+            box.prop(s, 'use_scene_gravity')
+            if not s.use_scene_gravity:
+                box.prop(s, 'gravity')
+            elif not context.scene.use_gravity:
+                box.label(text="场景重力已关闭", icon='INFO')
+            box.prop(s, 'gravity_scale')
+            box.prop(s, 'wind')
+            box.prop(s, 'impulse')
+        box = section(ui, 'contact', '碰撞')
+        if box:
+            box.prop(s, 'floor_enabled')
+            if s.floor_enabled:
+                box.prop(s, 'floor_z')
+            box.prop(s, 'collider')
+            if s.collider:
+                box.prop(s, 'collision_mode')
+            if s.floor_enabled or s.collider:
+                box.prop(s, 'margin')
+                box.prop(s, 'friction', slider=True)
+        box = section(ui, 'quality', '精度与速度')
+        if box:
+            r = box.row(align=True)
+            r.prop(s, 'substeps')
+            r.prop(s, 'iterations')
+            if not p.sync:
+                box.prop(p, 'fps')
+            box.prop(p, 'speed')
+        box = section(ui, 'bake', '烘焙 · 形态键副本')
+        if box:
+            if live.bodies:
+                box.label(text="请先停止预览，再从首帧重算")
+            r = box.row(align=True)
+            r.prop(p, 'bake_start')
+            r.prop(p, 'bake_end')
+            box.operator("fluxsim.bake", icon='SHAPEKEY_DATA')
+
+
+CLASSES = (FLUXSIM_OT_Start, FLUXSIM_OT_Control, FLUXSIM_OT_Preset, FLUXSIM_OT_Assign,
+           FLUXSIM_OT_Demo, FLUXSIM_OT_Bake, FLUXSIM_OT_Baked, FLUXSIM_PT_Main)

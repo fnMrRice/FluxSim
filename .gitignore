@@ -1,0 +1,22 @@
+# Blender packaging and local validation
+/build/
+*.zip
+*.blend[0-9]*
+*.blend@
+*.py[cod]
+__pycache__/
+*.whl
+/fluxsim/bin/
+*.log
+*.diff
+/VERIFICATION.txt
+/ROLLBACK.sh
+/AGENTS.md
+/.vscode/
+/.idea/
+.env
+.env.*
+/tests/fixture.py
+/tests/report.py
+/tests/verify.py
+*.tmp

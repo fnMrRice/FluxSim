@@ -1,0 +1,132 @@
+"""Shared integrator. Positions are world-space. All projections use the same edge coloring."""
+import math
+import numpy as np
+from . import cpu
+
+
+def make_backend(key, pairs, offsets, mobility):
+    if key in ('CUDA', 'WGPU') and len(offsets) > 257:
+        raise ValueError("顶点连接度过高，请改用 C++ CPU 或优化拓扑")
+    if key == 'CPU':
+        return cpu.Backend(pairs, offsets, mobility)
+    if key == 'WGPU':
+        from . import webgpu_backend
+        return webgpu_backend.Backend(pairs, offsets, mobility)
+    if key in ('CUDA', 'WARP_CPU'):
+        from . import warp_backend
+        return warp_backend.Backend(pairs, offsets, mobility, 'cuda:0' if key == 'CUDA' else 'cpu')
+    raise ValueError("未知计算后端")
+
+
+class Solver:
+    def __init__(self, start, constraints):
+        self.x = np.array(start, np.float32, order='C', copy=True)
+        self.vel = np.zeros_like(self.x)
+        self.target = self.x.copy()
+        pairs = np.ascontiguousarray(np.concatenate(constraints), np.int32)
+        order, self.offsets = cpu.ordering(len(start), pairs)
+        self.pairs = pairs[order]
+        self.i, self.j = self.pairs.T
+        self.types = np.repeat(np.arange(3, dtype=np.int32), list(map(len, constraints)))[order]
+        self.rest = self.lengths(self.x)
+        self.map_key = self.backend = self.backend_key = self.coeff_key = None
+
+    def lengths(self, x):
+        d = x[self.i] - x[self.j]
+        return np.sqrt(np.einsum('ij,ij->i', d, d))
+
+    def set_weights(self, pin, hardness):
+        self.pin = np.clip(np.array(pin, np.float32), 0., 1.)
+        self.free = self.pin < .99999
+        self.mobility = np.where(self.free, 1. - self.pin, 0.).astype(np.float32)
+        self.hardness = np.array(hardness, np.float32)
+        self.map_key = self.backend_key = self.coeff_key = None
+
+    def configure(self, s):
+        if s.backend != self.backend_key:
+            # Keep the previous backend intact until the requested one is ready.
+            self.backend = make_backend(s.backend, self.pairs, self.offsets, self.mobility)
+            self.backend_key = s.backend
+        key = (s.soft_scale, s.hard_scale, s.pin_strength, s.follow_hz, s.max_offset)
+        if self.map_key != key:
+            t = 2. * self.hardness - 1.
+            self.local = (s.soft_scale ** np.maximum(-t, 0.) *
+                          s.hard_scale ** np.maximum(t, 0.)).astype(np.float32)
+            self.edge_scale = np.sqrt(self.local[self.i] * self.local[self.j])
+            self.w_sum = self.mobility[self.i] + self.mobility[self.j]
+            spring = (math.tau * s.follow_hz) ** 2 * self.local
+            tether = (math.tau * 8.)**2 * self.pin**2 / np.maximum(1.-self.pin, 1e-4)
+            self.frequency2 = (spring + tether)[:, None]
+            self.track = np.where(spring > 0., 1., self.pin)[:, None]
+            self.limit = s.max_offset * self.mobility / np.sqrt(self.local)
+            self.map_key = key
+            self.coeff_key = None
+
+    def coefficients(self, s, h):
+        key = (s.algorithm, s.stretch, s.shear, s.bend, h)
+        if self.coeff_key == key:
+            return self.coeff
+        base = np.asarray(key[1:4], np.float32)[self.types]
+        # Scale the odds of stiffness, keeping both 0 and 1 meaningful.
+        k = (base * self.edge_scale) / (1. + base * (self.edge_scale - 1.))
+        if s.algorithm == 'XPBD':
+            alpha = (0.01 * (1. - k) / np.maximum(k, 1e-6) / h)**2
+            gain = 1. / np.maximum(self.w_sum + alpha, 1e-8)
+        else:
+            alpha = np.zeros_like(k)
+            gain = k / np.maximum(self.w_sum, 1e-8)
+        gain[(self.w_sum == 0.) | (k <= 0.)] = 0.
+        self.coeff = np.ascontiguousarray(np.column_stack((gain, alpha)), dtype=np.float32)
+        self.coeff_key = key
+        return self.coeff
+
+    def kick(self, velocity):
+        self.vel += np.asarray(velocity, np.float32) * self.mobility[:, None]
+
+    def reset(self, target):
+        self.x[:] = target
+        self.target[:] = target
+        self.vel.fill(0.)
+
+    def advance(self, s, target, dt, acceleration, contact):
+        self.configure(s)
+        steps = max(s.substeps, math.ceil(dt * 60. - 1e-6))
+        h = dt / steps
+        decay = math.exp(-s.damping * h)
+        coeff = self.coefficients(s, h)
+        # Implicit per-vertex spring. Weight=1 is a true kinematic boundary,
+        # not a very stiff spring. Interpolate moving targets at substep rate.
+        response = self.frequency2 * h**2
+        response /= (1. + response)
+        move = (target - self.target) / steps
+        drift = move * ((1. - decay) * self.track) + acceleration * h**2
+        previous = self.target
+        new_rest = self.rest
+        if s.pose_rest > 0.:
+            new_rest = self.lengths(target)
+            if s.pose_rest < 1.:
+                new_rest = self.rest + s.pose_rest * (new_rest - self.rest)
+        x, vel = self.x, self.vel
+        fixed = ~self.free
+        for k in range(steps):
+            goal = target if k == steps - 1 else previous + move * (k + 1)
+            old = x.copy()
+            x += vel * (decay * h) + drift
+            x += response * (goal - x)
+            x[fixed] = goal[fixed]
+            self.backend.solve(x, new_rest, coeff, s.iterations)
+            if s.max_offset > 0.:
+                delta = x - goal
+                dist = np.sqrt(np.einsum('ij,ij->i', delta, delta))
+                outside = dist > self.limit
+                x[outside] = goal[outside] + delta[outside] * (
+                    self.limit[outside] / dist[outside])[:, None]
+            # Contacts take priority over soft travel limits, but never move pins.
+            if contact is not None:
+                contact.project(x, old, self.free, s.friction)
+            np.subtract(x, old, out=vel)
+            vel /= h
+        if not (np.isfinite(x).all() and np.isfinite(vel).all()):
+            self.reset(target)
+            raise ValueError("计算发散，已重置。请检查模型比例并提高子步数")
+        self.target[:] = target

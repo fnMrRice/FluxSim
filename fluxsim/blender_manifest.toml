@@ -1,0 +1,20 @@
+schema_version = "1.0.0"
+id = "fluxsim"
+version = "1.0.0"
+name = "FluxSim"
+tagline = "实时布料与皮肤模拟，支持骨骼跟随、局部软硬、重力与形态键烘焙"
+maintainer = "FluxSim"
+type = "add-on"
+tags = ["Physics"]
+blender_version_min = "5.3.0"
+platforms = ["windows-x64"]
+license = ["SPDX:GPL-3.0-or-later"]
+wheels = [
+  "./wheels/warp_lang-1.20.1-py3-none-win_amd64.whl",
+  "./wheels/wgpu-0.33.0-py3-none-win_amd64.whl",
+  "./wheels/cffi-2.1.1-cp313-cp313-win_amd64.whl",
+  "./wheels/pycparser-3.12-py3-none-any.whl",
+  "./wheels/rendercanvas-3.1.2-py3-none-any.whl",
+]
+[build]
+paths_exclude_pattern = ["__pycache__/", "*.pyc", ".*", "*.zip"]

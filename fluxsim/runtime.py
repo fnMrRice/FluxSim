@@ -1,0 +1,336 @@
+"""Blender bridge: evaluate source -> project in world space -> write to a separate mesh."""
+import time
+import traceback
+import bpy
+import numpy as np
+from bpy.app.handlers import persistent
+from .solver import Solver
+from .topology import build_constraints
+from .collisions import make_contact
+
+
+def coords(obj):
+    v = obj.data.vertices
+    local = np.empty((len(v), 3), dtype=np.float32)
+    v.foreach_get("co", local.ravel())
+    M = np.asarray(obj.matrix_world, dtype=np.float32)
+    world = local @ M[:3, :3].T + M[:3, 3]
+    if not np.isfinite(world).all():
+        raise ValueError("请检查输入网格：坐标非有限值")
+    return world
+
+
+def indices(collection, prop, width):
+    a = np.empty((len(collection), width), dtype=np.int32)
+    if len(collection):
+        collection.foreach_get(prop, a.ravel())
+    return a
+
+
+def topology(mesh, edges):
+    tris = indices(mesh.loop_triangles, 'vertices', 3)
+    counts = indices(mesh.polygons, 'loop_total', 1).ravel()
+    start = indices(mesh.polygons, 'loop_start', 1).ravel()[counts == 4]
+    loops = indices(mesh.loops, 'vertex_index', 1).ravel()
+    quads = loops[start[:, None] + np.arange(4)]
+    return build_constraints(len(mesh.vertices), edges, tris, quads)
+
+
+def weights(obj, name, default):
+    verts = obj.data.vertices
+    if not name:
+        return np.full(len(verts), default, np.float32)
+    group = obj.vertex_groups.get(name)
+    if group is None:
+        raise ValueError("找不到顶点组：" + name)
+    idx = group.index
+    return np.fromiter((next((g.weight for g in v.groups if g.group == idx), 0.)
+                        for v in verts), dtype=np.float32, count=len(verts))
+
+
+def write(mesh, x):
+    mesh.vertices.foreach_set('co', x.ravel())
+    mesh.update()
+
+
+def remove_copy(obj):
+    if obj is None:
+        return
+    try:
+        mesh = obj.data
+        bpy.data.objects.remove(obj, do_unlink=True)
+        if mesh is not None and mesh.users == 0:
+            bpy.data.meshes.remove(mesh)
+    except ReferenceError:
+        pass
+
+
+def clone(ctx, src, suffix):
+    dg = ctx.evaluated_depsgraph_get()
+    evaluated = src.evaluated_get(dg)
+    mesh = bpy.data.meshes.new_from_object(evaluated, depsgraph=dg, preserve_all_data_layers=True)
+    mesh.name = src.data.name + suffix
+    obj = bpy.data.objects.new(src.name + suffix, mesh)
+    try:
+        obj.color = src.color
+        obj.hide_render = True
+        ctx.scene.collection.objects.link(obj)
+        # Match object-level material overrides without altering the source's slots.
+        for a, b in zip(src.material_slots, obj.material_slots):
+            if a.link == 'OBJECT':
+                b.link, b.material = 'OBJECT', a.material
+        if ctx.space_data and ctx.space_data.type == 'VIEW_3D' and ctx.space_data.local_view:
+            obj.local_view_set(ctx.space_data, True)
+        return obj
+    except Exception:
+        remove_copy(obj)
+        raise
+
+
+class Body:
+    def __init__(self, source, dg):
+        self.source = source
+        obj = source.evaluated_get(dg)
+        mesh = obj.data
+        if not mesh.vertices or not mesh.edges:
+            raise ValueError("网格需要有顶点和边")
+        if len(mesh.vertices) > 250000:
+            raise ValueError("求值后超过 25 万顶点，请先关闭细分或使用低模代理")
+        self.edges = indices(mesh.edges, 'vertices', 2)
+        self.counts = (len(mesh.vertices), len(mesh.edges), len(mesh.polygons), len(mesh.loops))
+        self.solver = Solver(coords(obj), topology(mesh, self.edges))
+        self.groups = None
+        self.prepare(obj)
+        self.preview = None
+        self.ms = 0.
+
+    def prepare(self, obj):
+        s = self.source.fluxsim
+        key = (s.pin_group, s.pin_strength, s.invert_pin, s.hardness_group)
+        if key != self.groups:
+            pin = weights(obj, s.pin_group, 0.)
+            if s.pin_group and s.invert_pin:
+                pin = 1. - pin
+            self.solver.set_weights(pin * s.pin_strength, weights(obj, s.hardness_group, .5))
+            self.groups = key
+        self.solver.configure(s)
+
+    def attach(self, ctx):
+        self.layer = ctx.view_layer
+        self.was_selected = self.source.select_get(view_layer=self.layer)
+        self.was_active = self.layer.objects.active == self.source
+        self.preview = clone(ctx, self.source, " · Flux 预览")
+        self.preview['_flux_preview'] = True
+        self.preview['_flux_driver'] = self.source
+        self.preview.hide_select = True
+        write(self.preview.data, self.solver.x)
+        self.source.hide_set(True, view_layer=self.layer)
+
+    def detach(self):
+        remove_copy(self.preview)
+        self.preview = None
+        try:
+            src = self.source
+            if self.layer.objects.get(src.name) == src:
+                src.hide_set(False, view_layer=self.layer)
+                if self.was_selected:
+                    src.select_set(True, view_layer=self.layer)
+                if self.was_active:
+                    self.layer.objects.active = src
+        except (ReferenceError, RuntimeError, AttributeError):
+            pass
+
+    def update(self, scene, dg, dt, reset=False):
+        t0 = time.perf_counter()
+        src = self.source
+        if src.mode != 'OBJECT':
+            raise ValueError("请先结束模拟再编辑网格")
+        obj = src.evaluated_get(dg)
+        mesh = obj.data
+        if (self.counts != (len(mesh.vertices), len(mesh.edges), len(mesh.polygons), len(mesh.loops))
+                or not np.array_equal(self.edges, indices(mesh.edges, 'vertices', 2))):
+            raise ValueError(src.name + " 拓扑已变化，请确保顶点及边顺序固定")
+        s = src.fluxsim
+        self.prepare(obj)
+        goal = coords(obj)
+        if reset:
+            self.solver.reset(goal)
+        else:
+            gravity = ((scene.gravity if scene.use_gravity else (0., 0., 0.))
+                       if s.use_scene_gravity else s.gravity)
+            acc = np.asarray(gravity, np.float32) * s.gravity_scale + np.asarray(s.wind, np.float32)
+            if s.collider == src or (s.collider and s.collider.get('_flux_preview')):
+                raise ValueError("请选其他物体作为碰撞体")
+            contact = make_contact(s, dg) if s.collider or s.floor_enabled else None
+            self.solver.advance(s, goal, dt, acc, contact)
+        if self.preview is not None:
+            if not self.preview.get('_flux_preview') or self.preview.mode != 'OBJECT':
+                raise ValueError("预览副本状态已改变")
+            write(self.preview.data, self.solver.x)
+        elapsed = (time.perf_counter() - t0) * 1000.
+        self.ms = self.ms * .85 + elapsed * .15 if self.ms else elapsed
+
+
+class Manager:
+    def __init__(self):
+        self.bodies = []
+        self.paused = False
+        self.index = 0
+        self.message = ''
+        self.fps = 0.
+
+    def start(self, ctx, sources):
+        if self.bodies:
+            raise ValueError("已有活动预览")
+        if not sources or ctx.mode != 'OBJECT':
+            raise ValueError("请在物体模式下选择网格")
+        self.scene, self.layer = ctx.scene, ctx.view_layer
+        self.index = 0
+        self.message = ''
+        self.paused = False
+        self.fps = 0.
+        try:
+            for obj in sources:
+                if obj.type != 'MESH' or obj.hide_get() or obj.get('_flux_preview'):
+                    raise ValueError("请选择可见的源网格")
+                body = Body(obj, ctx.evaluated_depsgraph_get())
+                self.bodies.append(body)
+                body.attach(ctx)
+            self.frame = self.scene.frame_current
+            self.last = time.perf_counter()
+            if not bpy.app.timers.is_registered(tick):
+                bpy.app.timers.register(tick, first_interval=1./self.scene.fluxsim_play.fps)
+        except Exception:
+            self.stop()
+            raise
+
+    def step(self, ctx, dt, reset=False):
+        dg = ctx.evaluated_depsgraph_get()
+        for body in self.bodies:
+            body.update(self.scene, dg, dt, reset)
+        self.frame = self.scene.frame_current
+
+    def stop(self, from_tick=False):
+        if not from_tick and bpy.app.timers.is_registered(tick):
+            bpy.app.timers.unregister(tick)
+        for body in reversed(self.bodies):
+            body.detach()
+        self.bodies.clear()
+        self.scene = self.layer = None
+        self.index = 0
+
+    @property
+    def current(self):
+        return self.bodies[self.index] if self.bodies else None
+
+
+manager = Manager()
+
+
+def redraw():
+    for win in bpy.context.window_manager.windows:
+        for area in win.screen.areas:
+            if area.type == 'VIEW_3D':
+                area.tag_redraw()
+
+
+def tick():
+    m = manager
+    ctx = bpy.context
+    start = time.perf_counter()
+    try:
+        if not m.bodies or ctx.scene != m.scene or ctx.view_layer != m.layer:
+            m.stop(True)
+            return None
+        p = m.scene.fluxsim_play
+        if m.paused or bpy.app.is_job_running('RENDER'):
+            m.last = start
+            return .05
+        diff = start - m.last
+        if p.sync:
+            frames = m.scene.frame_current - m.frame
+            if not frames:
+                return .005
+            dt = frames * m.scene.render.fps_base / m.scene.render.fps
+            m.step(ctx, dt * p.speed, reset=(frames < 0 or dt > .2))
+        else:
+            m.step(ctx, min(.05, max(.0005, diff)) * p.speed)
+        m.last = start
+        if diff > 0:
+            if diff > .3:
+                m.fps = 0.
+            m.fps = m.fps * .9 + .1 / diff if m.fps else 1. / diff
+        redraw()
+        return max(.001, (1./p.fps if not p.sync else .003) - (time.perf_counter()-start))
+    except Exception as exc:
+        traceback.print_exc()
+        m.message = str(exc)[:180] or "预览已中断"
+        m.stop(True)
+        redraw()
+        return None
+
+
+@persistent
+def cleanup(*args):
+    if manager.bodies:
+        manager.stop()
+
+
+@persistent
+def recover(*args):
+    # Undo may restore the transient object even though its Python timer is gone.
+    for ob in tuple(bpy.data.objects):
+        if ob.get('_flux_preview') and ob.get('_flux_driver') is not None and not ob.library:
+            driver = ob.get('_flux_driver')
+            if isinstance(driver, bpy.types.Object) and driver.type == 'MESH':
+                if bpy.context.view_layer.objects.get(driver.name) == driver:
+                    driver.hide_set(False)
+                remove_copy(ob)
+
+
+HANDLERS = (('save_pre', cleanup), ('load_pre', cleanup), ('undo_pre', cleanup),
+            ('redo_pre', cleanup), ('undo_post', recover), ('redo_post', recover))
+
+
+def bake(ctx, src):
+    """Independent, absolute shape-key cache. Never edit the source mesh or its action."""
+    if manager.bodies:
+        raise ValueError("请先停止预览")
+    scene, p = ctx.scene, ctx.scene.fluxsim_play
+    lo, hi = p.bake_start, p.bake_end
+    if not 1 <= hi-lo <= 599:
+        raise ValueError("烘焙范围为 2 到 600 帧")
+    old, sub = scene.frame_current, scene.frame_subframe
+    obj = None
+    wm = ctx.window_manager
+    wm.progress_begin(lo, hi+1)
+    try:
+        scene.frame_set(lo)
+        b = Body(src, ctx.evaluated_depsgraph_get())
+        if len(b.solver.x) * (hi-lo+1) > 16000000:
+            raise ValueError("形态键缓存过大，请缩短区间或减少顶点")
+        obj = clone(ctx, src, " · Flux 烘焙")
+        obj['_flux_baked_from'] = src
+        write(obj.data, b.solver.x)
+        basis = obj.shape_key_add(name="起始姿态", from_mix=False)
+        keys = obj.data.shape_keys
+        keys.use_relative = False
+        basis.interpolation = 'KEY_LINEAR'
+        dt = scene.render.fps_base / scene.render.fps * p.speed
+        for f in range(lo, hi+1):
+            if f != lo:
+                scene.frame_set(f)
+                b.update(scene, ctx.evaluated_depsgraph_get(), dt)
+                key = obj.shape_key_add(name=f"Flux {f}", from_mix=False)
+                key.interpolation = 'KEY_LINEAR'
+                key.data.foreach_set('co', b.solver.x.ravel())
+            keys.eval_time = keys.key_blocks[-1].frame
+            keys.keyframe_insert(data_path='eval_time', frame=f)
+            wm.progress_update(f)
+        return obj
+    except Exception:
+        remove_copy(obj)
+        raise
+    finally:
+        scene.frame_set(old, subframe=sub)
+        wm.progress_end()

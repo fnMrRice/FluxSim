@@ -1,0 +1,94 @@
+import bpy
+from bpy.props import (BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty,
+                       IntProperty, PointerProperty, StringProperty)
+
+# stretch, shear, bend, pose stiffness (Hz), drag, max travel, gravity, follow rest lengths.
+PRESETS = {
+    "COTTON": ("棉布",     "CLOTH", .94, .70, .16, 0.,  1.6, 0.,   1., 0.),
+    "SILK":   ("丝绸",     "CLOTH", .86, .44, .045,0.,  1.0, 0.,   1., 0.),
+    "DENIM":  ("牛仔布",   "CLOTH", .99, .89, .52, 0.,  2.2, 0.,   1., 0.),
+    "SOFT":   ("弹性皮肤", "SKIN",  .76, .52, .22, 3.5, 9.0, .10,  1., 1.),
+    "TISSUE": ("软组织",   "SKIN",  .64, .39, .12, 3.2, 12., .055, 1., 1.),
+    "FIRM":   ("紧致皮肤", "SKIN",  .90, .76, .40, 6.5, 18., .025, 1., 1.),
+}
+
+
+def _set_material(s, p):
+    (s.stretch, s.shear, s.bend, s.follow_hz, s.damping,
+     s.max_offset, s.gravity_scale, s.pose_rest) = p[2:]
+
+
+def apply_preset(s, ident):
+    p = PRESETS[ident]
+    s.mode = p[1]
+    _set_material(s, p)
+
+
+def _change_mode(self, context):
+    _set_material(self, PRESETS["SOFT" if self.mode == 'SKIN' else "COTTON"])
+
+
+def _collider(self, obj):
+    return obj.type in {'MESH', 'EMPTY'} and obj != self.id_data and not obj.get('_flux_preview')
+
+
+class FLUXSIM_PG_Settings(bpy.types.PropertyGroup):
+    mode: EnumProperty(name="模式", items=[
+        ('CLOTH', '布料', '默认保持初始裁片长度，按顶点权重连接运动中的骨架'),
+        ('SKIN', '皮肤', '默认持续跟随变形后的表面，模拟软组织的惯性和回弹')],
+        default='CLOTH', update=_change_mode)
+    algorithm: EnumProperty(name="算法", items=[
+        ('XPBD', 'XPBD', '用柔顺度和子步内累积的约束乘子控制弹性'),
+        ('PBD', 'PBD', '直接修正位置，刚度随迭代次数而变化')], default='XPBD')
+    backend: EnumProperty(name="计算后端", items=[
+        ('CPU', 'CPU · C++', '本机原生求解，适合中小网格'),
+        ('CUDA', 'CUDA · NVIDIA Warp', 'Warp 编译的 CUDA 内核，需要 NVIDIA 显卡'),
+        ('WGPU', 'WebGPU · wgpu', '通过 WebGPU 计算着色器执行距离约束'),
+        ('WARP_CPU', 'CPU · NVIDIA Warp', 'Warp 的 CPU 内核，可用于对比')], default='CPU')
+    substeps: IntProperty(name="子步", default=3, min=1, max=24, soft_max=10,
+                          description="每次更新的时间细分；大时间步会自动增加子步")
+    iterations: IntProperty(name="约束迭代", default=5, min=1, max=40, soft_max=15)
+    stretch: FloatProperty(name="抗拉伸", default=.94, min=0, max=1)
+    shear: FloatProperty(name="抗剪切", default=.70, min=0, max=1, description="四边面双对角线与多边形内部对角线")
+    bend: FloatProperty(name="抗弯曲", default=.16, min=0, max=1, description="跨相邻面的二跳距离约束")
+    pin_group: StringProperty(name="固定组", description="权重 1 完全跟随动画，0 保留自由运动，中间值平滑过渡")
+    pin_strength: FloatProperty(name="固定强度", default=1., min=0, max=1)
+    invert_pin: BoolProperty(name="反转固定组", default=False)
+    hardness_group: StringProperty(name="软硬组", description="0 软、1 硬。影响局部刚度、回弹频率和最大距离；与固定组独立")
+    soft_scale: FloatProperty(name="软端倍率", default=.5, min=.05, max=1,
+                              description="软硬组权重 0 的局部刚度倍率")
+    hard_scale: FloatProperty(name="硬端倍率", default=2., min=1., max=10)
+    paint_weight: FloatProperty(name="赋值", min=0., max=1., default=1.)
+    follow_hz: FloatProperty(name="回弹频率 (Hz)", description="对变形后目标的回弹，0 表示仅由固定组牵引",
+                             min=0., max=40., soft_max=12., default=0.)
+    damping: FloatProperty(name="阻尼 (1/s)", description="速度衰减率，增大可减少振荡",
+                           min=0., max=100., soft_max=30., default=1.6)
+    max_offset: FloatProperty(name="限位距离", min=0., soft_max=.25, default=0., unit='LENGTH',
+                              precision=4, description="相对动画目标的活动半径；0 不限位。软硬组会调节局部半径")
+    pose_rest: FloatProperty(name="姿态适配", min=0., max=1., default=0.,
+                             description="0 保持初始边长，1 跟随当前动画姿态的边长")
+    gravity_scale: FloatProperty(name="重力倍率", min=-5., max=5., soft_min=0., soft_max=2., default=1.)
+    use_scene_gravity: BoolProperty(name="使用场景重力", default=True,
+                                   description="尊重场景的重力开关和方向；关闭后指定独立重力")
+    gravity: FloatVectorProperty(name="重力", default=(0., 0., -9.81), subtype='XYZ', unit='ACCELERATION')
+    wind: FloatVectorProperty(name="外加速度", subtype='XYZ', unit='ACCELERATION',
+                              description="世界空间中的均匀加速度，例如简单侧风")
+    impulse: FloatVectorProperty(name="测试速度", default=(0., 0., 1.25), subtype='XYZ', unit='VELOCITY',
+                                 description="点击轻推时施加的一次性速度，不写入烘焙")
+    floor_enabled: BoolProperty(name="地面", default=False)
+    floor_z: FloatProperty(name="地面高度", unit='LENGTH', default=0.)
+    collider: PointerProperty(name="碰撞体", type=bpy.types.Object, poll=_collider)
+    collision_mode: EnumProperty(name="形状", items=[
+        ('SPHERE', '包围球', '用物体的包围球，或空物体的显示尺寸'),
+        ('MESH', '网格表面', '按动画后网格的最近面推开；使用封闭、法线朝外的网格')])
+    margin: FloatProperty(name="间距", min=0., soft_max=.1, default=.008, unit='LENGTH', precision=4)
+    friction: FloatProperty(name="摩擦", default=.35, min=0., max=1.)
+
+
+class FLUXSIM_PG_Playback(bpy.types.PropertyGroup):
+    fps: IntProperty(name="目标帧率", default=60, min=10, max=120)
+    sync: BoolProperty(name="跟随时间轴", default=False,
+                       description="仅在时间轴前进时解算。回退或跳转过多时重置。关闭则持续实时预览")
+    speed: FloatProperty(name="时间倍率", default=1., min=.05, max=2.)
+    bake_start: IntProperty(name="起始", default=1, min=-100000, max=100000)
+    bake_end: IntProperty(name="结束", default=80, min=-100000, max=100000)
