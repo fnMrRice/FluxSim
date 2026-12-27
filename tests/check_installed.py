@@ -91,7 +91,7 @@ a = m.current.solver
 for algorithm in ('XPBD', 'PBD'):
     reference = None
     s.algorithm = algorithm
-    for key in ('CPU','WARP_CPU','CUDA','WGPU'):
+    for key in [i.identifier for i in s.bl_rna.properties['backend'].enum_items]:
         scene.frame_set(1)
         s.backend = key
         control('RESET')
@@ -122,6 +122,12 @@ for algorithm in ('XPBD', 'PBD'):
         print("ALGORITHM_SWITCH_OK max_delta=%.6f" % diff)
 s.backend = 'CPU'
 s.algorithm = 'XPBD'
+for isa in ('SCALAR', 'SSE2', 'SSE41', 'AVX2', 'AVX512', 'AUTO'):
+    s.cpu_isa = isa
+    control('STEP')
+    assert m.current.solver.backend.isa == cpu.select_isa(isa)
+control('RESET')
+control('PAUSE')
 control('STEP')
 control('PAUSE')
 assert not m.paused
