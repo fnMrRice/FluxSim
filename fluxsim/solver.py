@@ -4,11 +4,11 @@ import numpy as np
 from . import cpu
 
 
-def make_backend(key, pairs, offsets, mobility):
+def make_backend(key, pairs, offsets, mobility, cpu_isa):
     if key in ('CUDA', 'WARP_CUDA', 'WGPU') and len(offsets) > 257:
         raise ValueError("顶点连接度过高，请改用 C++ CPU 或优化拓扑")
     if key == 'CPU':
-        return cpu.Backend(pairs, offsets, mobility)
+        return cpu.Backend(pairs, offsets, mobility, cpu_isa)
     if key == 'WGPU':
         from . import webgpu_backend
         return webgpu_backend.Backend(pairs, offsets, mobility)
@@ -50,9 +50,10 @@ class Solver:
     def configure(self, s):
         if s.mode == 'SKIN' and s.solver == 'FEM':
             self.backend = self.backend_key = None
-        elif s.backend != self.backend_key:
+        elif (s.backend != self.backend_key or
+              (s.backend == 'CPU' and s.cpu_isa != self.backend.request)):
             # Keep the previous backend intact until the requested one is ready.
-            self.backend = make_backend(s.backend, self.pairs, self.offsets, self.mobility)
+            self.backend = make_backend(s.backend, self.pairs, self.offsets, self.mobility, s.cpu_isa)
             self.backend_key = s.backend
         key = (s.soft_scale, s.hard_scale, s.pin_strength, s.follow_hz, s.max_offset)
         if self.map_key != key:

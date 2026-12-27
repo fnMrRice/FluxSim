@@ -320,6 +320,12 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
         if surface:
             ui.row().prop(s, 'algorithm', expand=True)
             ui.prop(s, 'backend', text='表面后端')
+            if s.backend == 'CPU':
+                ui.prop(s, 'cpu_isa')
+                from .cpu import select_isa
+                actual = select_isa(s.cpu_isa)
+                if s.cpu_isa not in ('AUTO', actual):
+                    ui.label(text="本机将使用 " + actual, icon='INFO')
         ui.prop(p, 'sync')
         ui.prop(s, 'self_collision')
         ui.prop(p, 'mutual')

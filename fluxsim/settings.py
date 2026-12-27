@@ -64,6 +64,14 @@ class FLUXSIM_PG_Settings(bpy.types.PropertyGroup):
         ('CUDA', 'CUDA · 原生', '预编译的 GPU 约束内核与 CUDA 计算图', 1),
         ('WGPU', 'WebGPU · wgpu', '通过 WebGPU 计算着色器执行距离约束', 2),
         *WARP_BACKENDS], default='CPU')
+    cpu_isa: EnumProperty(name="CPU 指令集", items=[
+        ('AUTO', '自动检测', '按当前处理器与操作系统支持的指令集分派'),
+        ('SCALAR', '标量基准', '用于检查结果和测量加速比'),
+        ('SSE2', 'SSE2 · 128 位', '每组处理四条距离约束'),
+        ('SSE41', 'SSE4.1 · 128 位', '使用 SSE4.1 向量指令，支持 SSE4.2 的处理器也可选用'),
+        ('AVX2', 'AVX2 · 256 位', '每组处理八条距离约束'),
+        ('AVX512', 'AVX-512 · 512 位', '每组处理十六条距离约束，设备不支持时回退')],
+        default='AUTO', description="适用于原生 CPU 表面约束；预览状态显示实际执行路径")
     substeps: IntProperty(name="子步", default=3, min=1, max=24, soft_max=10,
                           description="每次更新的时间细分；大时间步会自动增加子步")
     iterations: IntProperty(name="约束迭代", default=5, min=1, max=40, soft_max=15)
