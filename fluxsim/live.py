@@ -246,16 +246,27 @@ class FLUXSIM_OT_LiveStop(bpy.types.Operator):
 
 
 def draw_modes(layout, settings):
-    row = layout.row(align=True)
+    """Use the same cache section before and during a preview."""
+    header, body = layout.panel("fluxsim_tissue_cache", default_closed=False)
+    header.label(text="缓存")
+    if not body:
+        if _session:
+            header.operator("fluxsim.live_stop", text="", icon='PAUSE')
+        return None
+    body.use_property_split = True
+    body.use_property_decorate = False
+    row = body.row(align=True)
     row.use_property_split = False
-    row.use_property_decorate = False
     row.prop(settings, 'playback_mode', expand=True)
+    return body
 
 
 def draw_status(layout):
     if _session:
         s = _session.source.fluxsim_skin
-        draw_modes(layout, s)
+        layout = draw_modes(layout, s)
+        if not layout:
+            return True
         layout.label(text=status(), icon='TIME')
         extra = (_session.info.splitlines()[1:] if isinstance(_session, MemoryPreview)
                  else _session.sim.diagnostics())

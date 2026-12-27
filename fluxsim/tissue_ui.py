@@ -13,9 +13,7 @@ def active_mesh(context):
 
 
 def draw_skin_button(self, context):
-    if live.draw_status(self.layout):
-        return
-    if not active_mesh(context):
+    if live.status() or not active_mesh(context):
         return
     obj = context.object
     row = self.layout.row()
@@ -60,46 +58,17 @@ def draw_region(layout, context, obj, s):
     row.prop(s, 'hardness', text="硬度倍率")
 
 
-def draw_playback(layout, context, obj):
-    s = obj.fluxsim_skin
-    live.draw_modes(layout, s)
-    md = cache_modifier(obj)
-    scene = context.scene
-    if s.playback_mode != 'DISK':
-        if md and md.show_render:
-            layout.label(text="渲染仍使用已链接的硬盘缓存", icon='INFO')
-        else:
-            layout.label(text="视口预览，渲染用硬盘缓存", icon='INFO')
-    if s.playback_mode == 'LIVE':
-        layout.operator("fluxsim.live_start", icon='PLAY')
-        return
-    if s.playback_mode == 'MEMORY':
-        start, end = tissue_cache.frame_range(scene, s)
-        size = tissue_cache.memory_size(scene, obj)/tissue_cache.MIB
-        valid = 2 <= end-start+1 <= 4096 and size <= s.memory_limit
-        line = layout.row()
-        line.alert = not valid
-        line.label(text=f"{start} – {end} 帧 · 预计 {size:.2f} MiB", icon='TIME')
-        row = layout.row()
-        row.enabled = valid and not context.screen.is_animation_playing
-        row.operator("fluxsim.memory_start", icon='PLAY')
-        if context.screen.is_animation_playing:
-            layout.label(text="先暂停播放再生成缓存", icon='INFO')
-    else:
-        if md and not os.path.isfile(bpy.path.abspath(md.filepath, library=obj.library)):
-            warning = layout.row()
-            warning.alert = True
-            warning.label(text="缓存缺失，请重新载入或烘焙", icon='ERROR')
-        layout.operator("fluxsim.fem_bake", text="重新烘焙" if md else "烘焙到硬盘", icon='REC')
-
-
 def draw_cache(layout, context, obj, s):
-    if s.playback_mode == 'LIVE':
-        return
-    body = section(layout, "cache", "缓存")
+    body = live.draw_modes(layout, s)
     if not body:
         return
+    md = cache_modifier(obj)
     scene = context.scene
+    if s.playback_mode != 'DISK' and md and md.show_render:
+        body.label(text="渲染仍使用已链接的硬盘缓存", icon='INFO')
+    if s.playback_mode == 'LIVE':
+        body.operator("fluxsim.live_start", icon='PLAY')
+        return
     body.prop(s, 'scene_range', text=f"使用场景范围  {scene.frame_start} – {scene.frame_end}")
     if not s.scene_range:
         frames = body.column(align=True)
@@ -107,13 +76,29 @@ def draw_cache(layout, context, obj, s):
         frames.prop(s, 'frame_end', text="结束帧")
     if s.playback_mode == 'MEMORY':
         body.prop(s, 'memory_limit')
-        body.label(text="可直接转存 PC2，省去重复解算")
+        start, end = tissue_cache.frame_range(scene, s)
+        size = tissue_cache.memory_size(scene, obj)/tissue_cache.MIB
+        valid = 2 <= end-start+1 <= 4096
+        if not valid:
+            body.label(text="请选择 2 至 4096 帧", icon='ERROR')
+        elif size > s.memory_limit:
+            body.label(text="超过上限，请缩短范围或提高上限", icon='ERROR')
+        elif context.screen.is_animation_playing:
+            body.label(text="先暂停播放再生成缓存", icon='INFO')
+        row = body.row()
+        row.enabled = valid and size <= s.memory_limit and not context.screen.is_animation_playing
+        label = f"生成内存缓存 · 约 {size:.2f} MiB" if valid else "生成内存缓存"
+        row.operator("fluxsim.memory_start", text=label, icon='PLAY')
         return
     body.prop(s, 'directory', text="保存目录")
     body.prop(s, 'cache_name', text="缓存名称")
-    md = cache_modifier(obj)
+    if md and not os.path.isfile(bpy.path.abspath(md.filepath, library=obj.library)):
+        warning = body.row()
+        warning.alert = True
+        warning.label(text="缓存缺失，请重新载入或烘焙", icon='ERROR')
     actions = body.column(align=True)
     actions.enabled = context.mode == 'OBJECT'
+    actions.operator("fluxsim.fem_bake", text="重新烘焙" if md else "烘焙到硬盘", icon='REC')
     row = actions.row(align=True)
     row.operator("fluxsim.fem_load", text="载入 PC2", icon='FILE_FOLDER')
     if md:
@@ -243,9 +228,6 @@ def draw_tissue(layout, context, obj):
         layout.label(text="请使用独立的软组织网格", icon='ERROR')
         return
     s = obj.fluxsim_skin
-    draw_playback(layout, context, obj)
-    if any(m.type == 'MESH_CACHE' and m != cache_modifier(obj) for m in obj.modifiers):
-        layout.label(text="已有缓存：选区以场景首帧为参考", icon='INFO')
     col = layout.column()
     col.use_property_split = True
     col.prop(s, 'collision_collection')
@@ -278,6 +260,8 @@ def draw_tissue(layout, context, obj):
     draw_region(layout, context, obj, s)
     body = section(layout, "contact", "接触", closed=False)
     if body:
+        if any(m.type == 'MESH_CACHE' and m != cache_modifier(obj) for m in obj.modifiers):
+            body.label(text="已有缓存：选区以场景首帧为参考", icon='INFO')
         body.prop(s, 'collider')
         if s.collider or s.collision_collection:
             body.prop(s, 'margin')
@@ -310,10 +294,10 @@ class FLUXSIM_PT_Tissue(bpy.types.Panel):
 
     @classmethod
     def poll(cls, context):
-        return active_mesh(context) and context.object.fluxsim_skin.enabled
+        return bool(live.status()) or (active_mesh(context) and context.object.fluxsim_skin.enabled)
 
     def draw(self, context):
-        if not live.status():
+        if not live.draw_status(self.layout):
             draw_tissue(self.layout, context, context.object)
 
 
