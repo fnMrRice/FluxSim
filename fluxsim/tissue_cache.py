@@ -1,4 +1,4 @@
-"""Sample the deformation stack once; play external point caches without handlers."""
+"""Shared XPBD + FEM sampling for memory playback and external PC2 caches."""
 from pathlib import Path
 import struct
 import shutil
@@ -10,6 +10,8 @@ from .tissue import LivePatch, solve_patch
 
 HEADER = struct.Struct('<12siiffi')
 MAGIC = b'POINTCACHE2\0'
+MIB = 1024 * 1024
+POINT_BYTES = 3 * np.dtype('<f4').itemsize
 
 
 def cache_modifier(obj):
@@ -29,7 +31,7 @@ def load_header(filename, count):
         raise ValueError("缓存头损坏")
     magic, version, n, start, step, frames = HEADER.unpack(raw)
     if (magic != MAGIC or version != 1 or n != count or frames < 1 or step != 1.
-            or not np.isfinite(start) or path.stat().st_size != HEADER.size + n*12*frames):
+            or not np.isfinite(start) or path.stat().st_size != HEADER.size + n*POINT_BYTES*frames):
         raise ValueError("请选择顶点数相同、每帧一个采样的完整 PC2")
     return path, start, frames
 
@@ -39,9 +41,11 @@ def _tail(md):
             (md.type == 'NODES' and md.node_group and md.node_group.get('_fluxsim_round')))
 
 
-def attach(obj, path, start):
+def attach(obj, path, start, info=None):
     """Finish configuration before replacing the previous reference."""
     old = cache_modifier(obj)
+    settings = obj.fluxsim_skin
+    previous = settings.cache_uid, settings.stats
     stack = obj.modifiers
     index = len(stack)
     while index and _tail(stack[index-1]):
@@ -50,6 +54,7 @@ def attach(obj, path, start):
         raise ValueError("请将旧缓存移到末尾的修形、细分和实体化之前")
     md = stack.new("软组织 · XPBD + FEM", 'MESH_CACHE')
     try:
+        md.show_viewport = True
         md.cache_format = 'PC2'
         md.time_mode, md.play_mode, md.deform_mode = 'FRAME', 'SCENE', 'OVERWRITE'
         md.frame_start, md.frame_scale = start, 1.
@@ -60,12 +65,15 @@ def attach(obj, path, start):
         md.filepath = bpy.path.relpath(str(path)) if bpy.data.is_saved and same_drive else str(path)
         if index != len(stack)-1:
             stack.move(len(stack)-1, index)
-        obj.fluxsim_skin.cache_uid = md.persistent_uid
+        settings.cache_uid = md.persistent_uid
+        if info is not None:
+            settings.stats = info
+        if old:
+            stack.remove(old)
     except Exception:
         stack.remove(md)
+        settings.cache_uid, settings.stats = previous
         raise
-    if old:
-        stack.remove(old)
 
 
 def weights(obj, name):
@@ -224,44 +232,111 @@ def simulate(context, obj, start, frames, dst, weight, islands):
     return f"{frames} 帧 · {len(islands)} 个区域 · 代理体积最大偏差 {drift:.2%}"
 
 
-def bake(context, obj):
-    scene, s = context.scene, obj.fluxsim_skin
-    start, end = ((scene.frame_start, scene.frame_end) if s.scene_range
-                  else (s.frame_start, s.frame_end))
+def frame_range(scene, s):
+    return (scene.frame_start, scene.frame_end) if s.scene_range else (s.frame_start, s.frame_end)
+
+
+def memory_size(scene, obj):
+    """Uncompressed playback bytes, excluding transient solver workspace."""
+    start, end = frame_range(scene, obj.fluxsim_skin)
+    return max(0, end-start+1) * len(obj.data.vertices) * POINT_BYTES
+
+
+def _plan(context, obj, *, memory):
+    s = obj.fluxsim_skin
+    start, end = frame_range(context.scene, s)
     frames = end-start+1
     if not 2 <= frames <= 4096:
         raise ValueError("请选择 2 至 4096 帧")
-    if not s.directory or (s.directory.startswith('//') and not bpy.data.is_saved):
-        raise ValueError("请先保存工程，或选择绝对缓存目录")
+    if memory:
+        needed = memory_size(context.scene, obj)
+        if needed > s.memory_limit * MIB:
+            raise ValueError(f"缓存需要 {needed/MIB:.2f} MiB，超过 {s.memory_limit} MiB 上限，请缩短范围或改用磁盘")
     weight = weights(obj, s.group_name)
     islands = list(patches(obj.data, weight))
     if not islands:
         raise ValueError("请选择有权重的局部表面")
+    return start, (frames, len(weight), 3), weight, islands
+
+
+def _sample(context, obj, start, dst, weight, islands):
+    wm = context.window_manager
+    wm.progress_begin(0, 100)
+    try:
+        return simulate(context, obj, start, len(dst), dst, weight, islands)
+    finally:
+        wm.progress_end()
+
+
+def memory_bake(context, obj):
+    """Return one contiguous playback buffer. No directory, file or modifier required."""
+    start, shape, weight, islands = _plan(context, obj, memory=True)
+    data = np.empty(shape, dtype='<f4')
+    info = _sample(context, obj, start, data, weight, islands)
+    return start, data, info
+
+
+def _write_pc2(obj, start, shape, write_samples):
+    """Publish only after writing and closing a complete sibling temporary file."""
+    s = obj.fluxsim_skin
+    if not s.directory or (s.directory.startswith('//') and not bpy.data.is_saved):
+        raise ValueError("请先保存工程，或选择绝对缓存目录")
     folder = Path(bpy.path.abspath(s.directory))
     if not folder.is_absolute():
         raise ValueError("请用 // 开头的相对路径或绝对路径")
     folder.mkdir(exist_ok=True, parents=True)
     name = bpy.path.clean_name(s.cache_name.strip() or obj.name)[:64]
-    if frames*len(weight)*12+HEADER.size > shutil.disk_usage(folder).free:
+    frames, count, _ = shape
+    required = HEADER.size + frames*count*POINT_BYTES
+    if required > shutil.disk_usage(folder).free:
         raise OSError("缓存磁盘剩余空间不足，请缩短范围或更换目录")
     path = folder / f'{name}-{uuid4().hex[:12]}.pc2'
     tmp = path.with_suffix('.tmp')
-    count = len(weight)
-    wm = context.window_manager
-    wm.progress_begin(0, 100)
+    pending = None
     try:
-        with tmp.open('xb') as stream:
+        with tmp.open('x+b') as stream:
+            pending = tmp
             stream.write(HEADER.pack(MAGIC, 1, count, start, 1., frames))
-            stream.truncate(HEADER.size + frames*count*12)
-        dst = np.memmap(tmp, dtype='<f4', mode='r+', offset=HEADER.size, shape=(frames, count, 3))
+            info = write_samples(stream)
+        if tmp.stat().st_size != required:
+            raise OSError("缓存写入不完整，请检查磁盘空间")
+        if path.exists():
+            raise FileExistsError("缓存文件名冲突，请重试")
+        tmp.rename(path)
+        pending = path
+        attach(obj, path, start, info)
+        pending = None
+    finally:
+        if pending is not None:
+            pending.unlink(missing_ok=True)
+
+
+def bake(context, obj):
+    start, shape, weight, islands = _plan(context, obj, memory=False)
+
+    def sample_file(stream):
+        stream.flush()
+        dst = np.memmap(stream, dtype='<f4', mode='r+', offset=HEADER.size, shape=shape)
         try:
-            info = simulate(context, obj, start, frames, dst, weight, islands)
+            info = _sample(context, obj, start, dst, weight, islands)
             dst.flush()
+            return info
         finally:
             dst._mmap.close()
-        tmp.rename(path)
-        attach(obj, path, start)
-        s.stats = info
-    finally:
-        wm.progress_end()
-        tmp.unlink(missing_ok=True)
+
+    _write_pc2(obj, start, shape, sample_file)
+
+
+def store_memory(obj, start, data, info):
+    """Promote the sampled range as-is, even if the UI frame range has since changed."""
+    if (not isinstance(data, np.ndarray) or data.dtype != np.dtype('<f4')
+            or data.ndim != 3 or data.shape[1:] != (len(obj.data.vertices), 3)
+            or not 2 <= len(data) <= 4096 or not data.flags.c_contiguous):
+        raise ValueError("内存缓存与当前网格不匹配，请重新解算")
+
+    def write_buffer(stream):
+        # A buffer view, not data.tobytes(): do not allocate a second full cache.
+        stream.write(memoryview(data).cast('B'))
+        return info
+
+    _write_pc2(obj, start, data.shape, write_buffer)

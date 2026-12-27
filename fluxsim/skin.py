@@ -5,11 +5,47 @@ from bpy.props import (BoolProperty, EnumProperty, FloatProperty, IntProperty,
                        PointerProperty, StringProperty)
 
 from .physics import mesh_ready
+from . import live
 from .tissue_cache import attach, bake, cache_modifier, load_header
+
+
+def disk_visibility(obj, enabled):
+    """Mute only a visible FluxSim playback modifier; never touch render flags."""
+    s = obj.fluxsim_skin
+    md = cache_modifier(obj)
+    if enabled:
+        if md and s.muted_uid and md.persistent_uid == s.muted_uid:
+            md.show_viewport = True
+        if s.muted_uid:
+            s.muted_uid = 0
+    elif md and md.show_viewport:
+        s.muted_uid = md.persistent_uid
+        md.show_viewport = False
+
+
+def change_mode(self, context):
+    obj = self.id_data
+    live.end_other_mode(obj, self.playback_mode)
+    disk_visibility(obj, self.playback_mode == 'DISK')
+
+
+def sync_visibility(unloading=False):
+    for obj in getattr(bpy.data, 'objects', ()):
+        if (obj.type == 'MESH' and obj.is_editable and obj.is_property_set("fluxsim_skin")
+                and obj.fluxsim_skin.enabled and obj.fluxsim_skin.cache_uid):
+            disk_visibility(obj, unloading or obj.fluxsim_skin.playback_mode == 'DISK')
 
 
 class FLUXSIM_PG_Tissue(bpy.types.PropertyGroup):
     enabled: BoolProperty(default=False, options=set())
+    playback_mode: EnumProperty(
+        name="播放方式", default='MEMORY', options=set(), update=change_mode,
+        items=[('LIVE', "实时解算", "播放时逐帧计算，适合调试参数"),
+               ('MEMORY', "内存缓存", "先计算整个区间，跳帧和循环时直接读取内存"),
+               ('DISK', "硬盘缓存", "烘焙或载入外部 PC2，支持渲染和重新打开工程")])
+    memory_limit: IntProperty(name="缓存上限 (MiB)", default=512, min=1, max=32768,
+                              description="单次预览的顶点缓存上限，不含解算工作空间", options=set())
+    muted_uid: IntProperty(options={'HIDDEN'})
     group_name: StringProperty(name="活动区域", description="权重 1 为完全参与，0 跟随原动画", options=set())
     hardness_group: StringProperty(name="刚度组", options=set())
     hardness: FloatProperty(name="组内刚度倍率", default=2., min=.1, max=4., options=set())
@@ -78,7 +114,7 @@ class FLUXSIM_OT_EnableTissue(bpy.types.Operator):
 class TissueOperator:
     @classmethod
     def poll(cls, context):
-        return mesh_ready(context) and context.active_object.fluxsim_skin.enabled
+        return not live.status() and mesh_ready(context) and context.active_object.fluxsim_skin.enabled
 
 
 class FLUXSIM_OT_DisableTissue(TissueOperator, bpy.types.Operator):
@@ -142,6 +178,7 @@ class FLUXSIM_OT_TissueRegion(bpy.types.Operator):
 def unlink(obj):
     obj.modifiers.remove(cache_modifier(obj))
     obj.fluxsim_skin.cache_uid = 0
+    obj.fluxsim_skin.muted_uid = 0
     obj.fluxsim_skin.stats = ""
 
 
@@ -179,6 +216,7 @@ class FLUXSIM_OT_LoadTissue(TissueOperator, bpy.types.Operator):
                 raise ValueError("请先移除其他模拟或网格缓存")
             path, start, frames = load_header(self.filepath, len(obj.data.vertices))
             attach(obj, path, start)
+            obj.fluxsim_skin.playback_mode = 'DISK'
             obj.fluxsim_skin.stats = f"已载入 {frames} 帧"
         except (OSError, ValueError, RuntimeError) as exc:
             self.report({'WARNING'}, str(exc))
@@ -199,6 +237,7 @@ class FLUXSIM_OT_BakeTissue(TissueOperator, bpy.types.Operator):
             return {'CANCELLED'}
         try:
             bake(context, obj)
+            obj.fluxsim_skin.playback_mode = 'DISK'
         except (ValueError, RuntimeError, OSError, MemoryError, ArithmeticError) as exc:
             self.report({'WARNING'}, str(exc) or "请缩小帧范围或选区后重试")
             return {'CANCELLED'}

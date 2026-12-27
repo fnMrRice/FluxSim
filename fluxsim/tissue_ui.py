@@ -2,7 +2,7 @@
 import os
 
 import bpy
-from . import live
+from . import live, tissue_cache
 from .skin import cache_modifier, conflict
 
 
@@ -52,26 +52,55 @@ def draw_region(layout, context, obj, s):
     row.prop(s, 'hardness', text="硬度倍率")
 
 
-def draw_cache(layout, context, obj, s):
+def draw_playback(layout, context, obj, *, compact=False):
+    s = obj.fluxsim_skin
+    live.draw_modes(layout, s)
     md = cache_modifier(obj)
-    if md and not os.path.isfile(bpy.path.abspath(md.filepath, library=obj.library)):
-        warning = layout.row()
-        warning.alert = True
-        warning.label(text="缓存文件缺失，请重新载入或烘焙", icon='ERROR')
-    body = section(layout, "cache", "烘焙与缓存", closed=False)
+    scene = context.scene
+    if s.playback_mode != 'DISK':
+        if md and md.show_render:
+            layout.label(text="渲染仍使用已链接的硬盘缓存", icon='INFO')
+        elif not compact:
+            layout.label(text="视口预览，渲染用硬盘缓存", icon='INFO')
+    if s.playback_mode == 'LIVE':
+        layout.operator("fluxsim.live_start", icon='PLAY')
+        return
+    if s.playback_mode == 'MEMORY':
+        start, end = tissue_cache.frame_range(scene, s)
+        size = tissue_cache.memory_size(scene, obj)/tissue_cache.MIB
+        valid = 2 <= end-start+1 <= 4096 and size <= s.memory_limit
+        line = layout.row()
+        line.alert = not valid
+        line.label(text=f"{start} – {end} 帧 · 预计 {size:.2f} MiB", icon='TIME')
+        row = layout.row()
+        row.enabled = valid and not context.screen.is_animation_playing
+        row.operator("fluxsim.memory_start", icon='PLAY')
+        if context.screen.is_animation_playing:
+            layout.label(text="先暂停播放再生成缓存", icon='INFO')
+    else:
+        if md and not os.path.isfile(bpy.path.abspath(md.filepath, library=obj.library)):
+            warning = layout.row()
+            warning.alert = True
+            warning.label(text="缓存缺失，请重新载入或烘焙", icon='ERROR')
+        layout.operator("fluxsim.fem_bake", text="重新烘焙" if md else "烘焙到硬盘", icon='REC')
+    if compact:
+        return
+    body = section(layout, "cache", "缓存", closed=False)
     if not body:
         return
-    scene = context.scene
     body.prop(s, 'scene_range', text=f"使用场景范围  {scene.frame_start} – {scene.frame_end}")
     if not s.scene_range:
         frames = body.column(align=True)
         frames.prop(s, 'frame_start', text="起始帧")
         frames.prop(s, 'frame_end', text="结束帧")
+    if s.playback_mode == 'MEMORY':
+        body.prop(s, 'memory_limit')
+        body.label(text="可直接转存 PC2，省去重复解算")
+        return
     body.prop(s, 'directory', text="保存目录")
     body.prop(s, 'cache_name', text="缓存名称")
     actions = body.column(align=True)
     actions.enabled = context.mode == 'OBJECT'
-    actions.operator("fluxsim.fem_bake", text="重新烘焙" if md else "烘焙", icon='REC')
     row = actions.row(align=True)
     row.operator("fluxsim.fem_load", text="载入 PC2", icon='FILE_FOLDER')
     if md:
@@ -110,20 +139,16 @@ class FLUXSIM_PT_Tissue(bpy.types.Panel):
         if live.status():
             return
         s = obj.fluxsim_skin
+        draw_playback(ui, context, obj)
         if any(m.type == 'MESH_CACHE' and m != cache_modifier(obj) for m in obj.modifiers):
             ui.label(text="已有缓存：选区以场景首帧为参考", icon='INFO')
         draw_region(ui, context, obj, s)
-        body = section(ui, "contact", "实时接触", closed=False)
+        body = section(ui, "contact", "接触", closed=False)
         if body:
             body.prop(s, 'collider')
             if s.collider:
                 body.prop(s, 'margin')
                 body.prop(s, 'pressure')
-                if cache_modifier(obj):
-                    body.label(text="先解除软组织缓存再预览", icon='INFO')
-                else:
-                    body.operator("fluxsim.live_start", icon='PLAY')
-                body.label(text="按时间线播放；渲染前请烘焙")
         body = section(ui, "material", "材料与分层")
         if body:
             body.prop(s, 'density', text="密度 (kg/m³)")
@@ -155,7 +180,6 @@ class FLUXSIM_PT_Tissue(bpy.types.Panel):
             body.prop(s, 'layers', text="厚度层数")
             body.prop(s, 'substeps', text="子步数")
             body.prop(s, 'iterations', text="迭代次数")
-        draw_cache(ui, context, obj, s)
 
 
 CLASSES = (FLUXSIM_PT_Tissue,)

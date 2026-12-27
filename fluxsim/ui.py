@@ -3,6 +3,7 @@ import bpy
 from . import live
 from .physics import KINDS, modifier, cache_locked, mesh_ready
 from .skin import conflict
+from .tissue_ui import draw_playback
 
 
 class FLUXSIM_OT_Properties(bpy.types.Operator):
@@ -128,8 +129,7 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
         has_sim = any(m.type in {'CLOTH', 'SOFT_BODY'} for m in obj.modifiers)
         if obj.fluxsim_skin.enabled:
             ui.label(text="软组织 · XPBD + FEM", icon='MOD_SOFT')
-            if obj.fluxsim_skin.collider:
-                ui.operator("fluxsim.live_start", icon='PLAY')
+            draw_playback(ui, context, obj, compact=True)
             ui.label(text="在物理属性调整参数和缓存")
         elif not has_sim and not conflict(obj):
             ui.operator("fluxsim.skin_enable", text="软组织 · XPBD + FEM", icon='MOD_SOFT')

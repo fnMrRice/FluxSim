@@ -41,10 +41,10 @@ def _kernel():
     return fn
 
 
-def _contact_kernel():
+def _step_kernel(contact):
     batch = _kernel()
     try:
-        fn = _DLL.tissue_xpbd_contact_step
+        fn = _DLL.tissue_xpbd_contact_step if contact else _DLL.tissue_xpbd_step
     except AttributeError as exc:
         raise RuntimeError("请更新插件中的 tissue_xpbd.dll") from exc
     if fn.argtypes is None:
@@ -198,6 +198,11 @@ def _material(tets, layers, mu, bulk, surface, foundation, scale):
     return shear, volume
 
 
+def _grip_area(top, spacing, anchor, radius):
+    dist = np.linalg.norm(top-anchor, axis=1)
+    return spacing.prod()*np.exp(-.5*(dist/radius)**2)
+
+
 def solve_patch(points, weights, normals, *, fps, mu, bulk, drag, depth, gravity,
                 substeps, iterations, handle=None, radius=.025, grip=0.,
                 density=1000., resolution=11, layers=3, inertia=1.,
@@ -247,8 +252,7 @@ def solve_patch(points, weights, normals, *, fps, mu, bulk, drag, depth, gravity
         travel = anchor-anchor[0]
         if np.abs(travel[grip > 0.]).max() > 2.:
             raise ValueError("请缩短牵引距离，或在移动前释放")
-        dist = np.linalg.norm(rest[:face]-anchor[0], axis=1)
-        area = step.prod()*np.exp(-.5*(dist/radius)**2)
+        area = _grip_area(rest[:face], step, anchor[0], radius)
         stiffness[:, :face] = grip[:, None]*area
         targets[:, :face] += travel[:, None]
 
@@ -310,18 +314,21 @@ def _hits(queries, lower, upper, collider, triangles, center, axes):
 
 
 class LivePatch:
-    """Persistent local dynamics with a kinematic, one-sided mesh obstacle."""
+    """Persistent local dynamics with either a mesh obstacle or a moving grip."""
 
     def __init__(self, points, weights, normals, *, fps, mu, bulk, drag, depth,
                  gravity, substeps, iterations, density=1000., resolution=9,
-                 layers=3, inertia=1., surface=1.95, foundation=1.55, rigidity=None):
+                 layers=3, inertia=1., surface=1.95, foundation=1.55, rigidity=None,
+                 handle=None, radius=.025, grip=0.):
         points = np.asarray(points, dtype=np.float64)
         if (points.ndim != 2 or points.shape[1] != 3 or not 3 <= len(points) <= 100000
                 or not np.abs(points).max() <= 1.e7):
             raise ValueError("请检查实时选区的顶点坐标与数量")
         n, layers, gravity = _settings(fps, mu, bulk, drag, depth, gravity, substeps,
                                        iterations, density, resolution, layers, inertia,
-                                       surface, foundation)
+                                       surface, foundation, radius)
+        if not 0. <= grip <= 1.e10:
+            raise ValueError("请检查牵引强度")
         ids, weights, normals, rigidity = _region(len(points), weights, normals, rigidity)
         local, centers, axes = _frames(points[None], ids, normals)
         rest, tets, fixed, pixel, step, scale = _patch(local, depth, n, layers, rigidity)
@@ -340,7 +347,31 @@ class LivePatch:
         self._state = np.zeros_like(self._targets)
         self.stats = np.ones((2, 3))
         self.contacts = 0
-        self._probes(np.flatnonzero(fixed[:n*n] == 0), step)
+        self._anchor = None
+        if handle is not None:
+            self._anchor = self._handle(handle, centers[0], axes[0])
+            self._area = _grip_area(rest[:n*n], step, self._anchor, radius)
+            self._stiffness[0, :n*n] = self._area*grip
+        else:
+            # Pure gravity playback never needs surface-to-probe interpolation.
+            self._pending_probes = (np.flatnonzero(fixed[:n*n] == 0), step)
+
+    @staticmethod
+    def _handle(handle, center, axes):
+        pos = _array(handle, (3,), "牵引位置")
+        if np.abs(pos).max() > 1.e7:
+            raise ValueError("请检查牵引位置与场景单位")
+        return axes @ (pos-center)
+
+    def _grip(self, handle, center, axes, grip):
+        if handle is None and grip > 0.:
+            raise ValueError("请指定当前帧的牵引位置")
+        travel = 0. if handle is None else self._handle(handle, center, axes)-self._anchor
+        if grip > 0. and np.abs(travel).max() > 2.:
+            raise ValueError("请缩短牵引距离，或在移动前释放")
+        face = self._n**2
+        self._targets[1, :face] = self._rest[:face]+travel
+        self._stiffness[1, :face] = self._area*grip
 
     def _probes(self, nodes, spacing):
         # Five rays per free surface node catch fingers smaller than a cell.
@@ -370,6 +401,9 @@ class LivePatch:
         self._stiffness.fill(0.)
         if pressure == 0. or (collider is None and triangles is None):
             return 0
+        if self._pending_probes is not None:
+            self._probes(*self._pending_probes)
+            self._pending_probes = None
         base = self._sample_surface(local)
         base[:, :2] += self._offset
         probes = base + self._state[0, self._node]
@@ -386,10 +420,18 @@ class LivePatch:
         self._stiffness[:, nodes] = pressure*self._area*count
         return int(np.count_nonzero(count))
 
-    def step(self, points, collider=None, triangles=None, *, margin=.002, pressure=3000000.):
+    def step(self, points, collider=None, triangles=None, *, margin=.002, pressure=3000000.,
+             handle=None, grip=0.):
         """Advance one sample and return only the world-space displacement."""
         if not (0. <= margin <= .5 and 0. <= pressure <= 1.e10):
             raise ValueError("请检查碰撞间距与接触刚度")
+        if not 0. <= grip <= 1.e10:
+            raise ValueError("请检查牵引强度")
+        contact = collider is not None or triangles is not None
+        if contact and (self._anchor is not None or handle is not None):
+            raise ValueError("碰撞与牵引请选择其一")
+        if handle is not None and self._anchor is None:
+            raise ValueError("请从首帧设置牵引位置")
         points = _array(points, (len(self._weights), 3), "实时顶点坐标")
         current = points[self._ids]
         center = current.mean(axis=0)
@@ -402,12 +444,20 @@ class LivePatch:
         if np.abs(acceleration).max() > 1.e5:
             raise ValueError("请检查动画中的位置跳变")
         self._accel[1] = axes @ acceleration
-        contacts = self._contact(current @ axes.T, center, axes, collider, triangles,
-                                 margin, pressure)
-        status = _contact_kernel()(*self._args, self._accel, self._targets,
-                                   self._stiffness, self._out, self.stats, self._state)
+        if self._anchor is not None:
+            self._grip(handle, center, axes, grip)
+            contacts = 0
+        else:
+            contacts = self._contact(current @ axes.T, center, axes, collider, triangles,
+                                     margin, pressure)
+        status = _step_kernel(contact)(*self._args, self._accel, self._targets,
+                                       self._stiffness, self._out, self.stats, self._state)
         if status:
-            raise RuntimeError(f"实时解算失败 ({status})，请增加子步或降低接触刚度")
+            raise RuntimeError(f"实时解算失败 ({status})，请增加子步或降低刚度")
+        if self._anchor is not None:
+            # Commit the endpoint only after XPBD accepts this frame.
+            self._targets[0] = self._targets[1]
+            self._stiffness[0] = self._stiffness[1]
         self.contacts = contacts
         self._center, self._movement = center, movement
         self._accel[0] = self._accel[1]

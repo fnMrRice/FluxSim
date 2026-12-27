@@ -69,6 +69,7 @@ def verify(exe, archive):
         run(ROOT / "tests" / "check_skin_fem.py", "--installed")
         run(ROOT / "tests" / "check_native_loop.py", "--installed")
         run(ROOT / "tests" / "check_live_contact.py", "--installed")
+        run(ROOT / "tests" / "check_playback_modes.py", "--installed")
         run(Path(__file__).resolve(), "remove", tmp, archive)
     print("RELEASE_OK", archive.name)
 
