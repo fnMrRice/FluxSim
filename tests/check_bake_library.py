@@ -133,6 +133,31 @@ def sparse_skin(project):
     print(f'SPARSE_SKIN_OK dynamic=2/4 frames=1..7 max_error={before:.7g} reload={after:.7g}')
 
 
+def settle_cloth():
+    """Warm-up holds the animated pins at the start and writes no extra keys."""
+    scene = bpy.context.scene
+    play = scene.fluxsim_play
+    cloth = source('Drape', 5)
+    cloth.vertex_groups['Pins'].remove([2, 3])
+    cloth.fluxsim.follow_hz = cloth.fluxsim.max_offset = 0.
+    play.mutual = False
+    scene.frame_set(4)
+    drop = []
+    for warm in (0, 24):
+        play.settle_frames = warm
+        obj, = fluxsim.runtime.bake(bpy.context, [cloth])
+        assert scene.frame_current == 4
+        blocks = obj.data.shape_keys.key_blocks
+        assert len(blocks) == 7
+        xyz = np.asarray([p.co[:] for p in blocks[0].data])
+        np.testing.assert_allclose(xyz[:2], np.array(QUAD[:2]) + (5., 0., 1.), atol=1e-6)
+        drop.append(1. - xyz[2:, 2].mean())
+        fluxsim.runtime.remove_copy(obj)
+    assert abs(drop[0]) < 1e-6 and .1 < drop[1] < .8, drop
+    play.settle_frames = 0
+    print(f'SETTLE_OK samples=7 held=24 drop={drop[1]:.4f}')
+
+
 def main():
     api = bpy.ops.fluxsim
     p = bpy.context.scene.fluxsim_play
@@ -171,6 +196,7 @@ def main():
     assert snapshot == (first.stat().st_mtime_ns, first.read_bytes())
     print('BAKE_LIBRARY_OK unsaved selected no-overwrite multi relative reload frames=1,4,7')
     sparse_skin(project)
+    settle_cloth()
 
 
 if __name__ == '__main__':

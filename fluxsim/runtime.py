@@ -449,7 +449,7 @@ def bake(ctx, sources):
     old, sub = scene.frame_current, scene.frame_subframe
     outputs = []
     wm = ctx.window_manager
-    wm.progress_begin(lo, hi+1)
+    wm.progress_begin(lo - p.settle_frames, hi+1)
     try:
         scene.frame_set(lo)
         dg = ctx.evaluated_depsgraph_get()
@@ -457,6 +457,12 @@ def bake(ctx, sources):
         sim = Simulation()
         if sum(b.display_size for b in bodies) * (hi-lo+1) > 16000000:
             raise ValueError("形态键缓存过大，请缩短区间或减少顶点")
+        dt = scene.render.fps_base / scene.render.fps * p.speed
+        # Settle from the authored rest shape, with the rig held at the first
+        # pose. Keep velocities, rest constraints and contacts for playback.
+        for i in range(p.settle_frames):
+            sim.advance(bodies, scene, dg, dt)
+            wm.progress_update(lo - p.settle_frames + i + 1)
         for b in bodies:
             obj = clone(ctx, b.source, " · Flux 烘焙")
             outputs.append(obj)
@@ -465,7 +471,6 @@ def bake(ctx, sources):
             basis = obj.shape_key_add(name="起始姿态", from_mix=False)
             obj.data.shape_keys.use_relative = False
             basis.interpolation = 'KEY_LINEAR'
-        dt = scene.render.fps_base / scene.render.fps * p.speed
         for f in range(lo+1, hi+1):
             scene.frame_set(f)
             sim.advance(bodies, scene, ctx.evaluated_depsgraph_get(), dt)

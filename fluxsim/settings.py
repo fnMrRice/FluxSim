@@ -190,6 +190,8 @@ class FLUXSIM_PG_Playback(bpy.types.PropertyGroup):
                                 description="将逐帧顶点数据保存到工程旁的「动作库」目录，主文件使用相对链接")
     compact_skin: BoolProperty(name="精简皮肤缓存", default=True,
                                description="只记录与原件动画有偏差的点；更改骨架动作、拓扑或原件修改器后需重新烘焙")
+    settle_frames: IntProperty(name="静置预解算帧数", default=0, min=0, max=240, soft_max=72,
+                               description="保持起始姿态，先在重力与碰撞下模拟指定帧数，再记录首帧。不会增加缓存帧数")
     mutual: BoolProperty(name="所选网格互撞", default=False,
                          description="使用「全部所选」同步求解，布料和皮肤相互传递接触反力")
     contact_iterations: IntProperty(name="接触迭代", min=1, max=16, default=3)

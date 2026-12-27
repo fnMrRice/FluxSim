@@ -516,6 +516,7 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             r = box.row(align=True)
             r.prop(p, 'bake_start')
             r.prop(p, 'bake_end')
+            box.prop(p, 'settle_frames')
             box.label(text="逐帧采样 · 首尾两个关键帧")
             box.prop(p, 'external_bake')
             if p.external_bake:
