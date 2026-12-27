@@ -257,7 +257,11 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             box = ui.box()
             rate = "已暂停" if live.paused else f"{live.fps:.0f} Hz"
             box.label(text=f"{len(b.solver.x):,} 点   ·   {live.simulation.ms:.2f} ms   ·   {rate}")
-            box.label(text=b.solver.backend.name, icon='CHECKMARK')
+            if b.solver.backend:
+                box.label(text=b.solver.backend.name, icon='CHECKMARK')
+            if b.solver.volume:
+                v = b.solver.volume
+                box.label(text=f"{v.kernel.name}  ·  {len(v.grid.tets):,} 四面体", icon='CHECKMARK')
             if live.simulation.device:
                 box.label(text="接触 · " + live.simulation.device.upper())
             r = box.row(align=True)
@@ -292,22 +296,35 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
         for ident, preset in PRESETS.items():
             if preset[1] == s.mode:
                 r.operator("fluxsim.preset", text=preset[0]).preset = ident
-        ui.row().prop(s, 'algorithm', expand=True)
-        ui.prop(s, 'backend', text='')
+        if s.mode == 'SKIN':
+            ui.row().prop(s, 'solver', expand=True)
+        volume = s.mode == 'SKIN' and s.solver != 'SURFACE'
+        surface = s.mode == 'CLOTH' or s.solver != 'FEM'
+        if surface:
+            ui.row().prop(s, 'algorithm', expand=True)
+            ui.prop(s, 'backend', text='表面后端')
         ui.prop(p, 'sync')
         ui.prop(s, 'self_collision')
         ui.prop(p, 'mutual')
         if p.mutual and not live.bodies:
             ui.label(text="多选模拟网格，点「全部所选」")
-        if s.self_collision or p.mutual:
+        if volume or s.self_collision or p.mutual:
             ui.prop(p, 'compute')
+        if volume:
+            box = section(ui, 'fem', '三维体积 FEM', False)
+            if box:
+                box.label(text="使用封闭网格", icon='MESH_DATA')
+                for k in ('young', 'poisson', 'density', 'resolution', 'fem_iterations'):
+                    box.prop(s, k)
         box = section(ui, 'material', '材质与回弹', False)
         if box:
-            for k in ('stretch', 'shear', 'bend'):
-                box.prop(s, k, slider=True)
+            if surface:
+                for k in ('stretch', 'shear', 'bend'):
+                    box.prop(s, k, slider=True)
             for k in ('follow_hz','damping','max_offset'):
                 box.prop(s, k)
-            box.prop(s, 'pose_rest', slider=True)
+            if surface:
+                box.prop(s, 'pose_rest', slider=True)
         box = section(ui, 'maps', '动画跟随与局部软硬', False)
         if box:
             box.prop_search(s, 'pin_group', obj, 'vertex_groups')
@@ -352,7 +369,8 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
         if box:
             r = box.row(align=True)
             r.prop(s, 'substeps')
-            r.prop(s, 'iterations')
+            if surface:
+                r.prop(s, 'iterations')
             if not p.sync:
                 box.prop(p, 'fps')
             box.prop(p, 'speed')

@@ -37,7 +37,19 @@ class FLUXSIM_PG_Settings(bpy.types.PropertyGroup):
         ('CLOTH', '布料', '默认保持初始裁片长度，按顶点权重连接运动中的骨架'),
         ('SKIN', '皮肤', '默认持续跟随变形后的表面，模拟软组织的惯性和回弹')],
         default='CLOTH', update=_change_mode)
-    algorithm: EnumProperty(name="算法", items=[
+    solver: EnumProperty(name="皮肤求解器", items=[
+        ('SURFACE', '表面', '仅使用 XPBD 或 PBD 表面约束'),
+        ('FEM', '体积 FEM', '以四面体弹性体求解封闭网格的内部形变'),
+        ('HYBRID', '混合', '在表面求解之后耦合三维体积 FEM')], default='SURFACE')
+    resolution: IntProperty(name="体网格分辨率", min=4, max=36, default=12,
+                            description="沿最长轴的单元数。修改此值将重新划分内部四面体")
+    young: FloatProperty(name="杨氏模量 (Pa)", min=10., max=1.e8, soft_max=150000.,
+                         default=20000., description="越大越抗形变，软硬组会调节各单元模量")
+    poisson: FloatProperty(name="泊松比", min=.05, max=.48, default=.42, precision=3,
+                           description="越接近 0.5 越难压缩")
+    density: FloatProperty(name="密度 (kg/m³)", min=1., max=30000., soft_max=2500., default=1000.)
+    fem_iterations: IntProperty(name="FEM 迭代", default=5, min=1, max=32)
+    algorithm: EnumProperty(name="表面求解器", items=[
         ('XPBD', 'XPBD', '用柔顺度和子步内累积的约束乘子控制弹性'),
         ('PBD', 'PBD', '直接修正位置，刚度随迭代次数而变化')], default='XPBD')
     backend: EnumProperty(name="计算后端", items=[

@@ -101,10 +101,10 @@ class Body:
         self.counts = (len(mesh.vertices), len(mesh.edges), len(mesh.polygons), len(mesh.loops))
         self.solver = Solver(coords(obj), topology(mesh, self.edges, self.triangles))
         self.groups = None
-        self.prepare(obj)
+        self.prepare(obj, dg.scene.fluxsim_play)
         self.preview = None
 
-    def prepare(self, obj):
+    def prepare(self, obj, playback):
         s = self.source.fluxsim
         key = (s.pin_group, s.pin_strength, s.invert_pin, s.hardness_group)
         if key != self.groups:
@@ -114,6 +114,16 @@ class Body:
             self.solver.set_weights(pin * s.pin_strength, weights(obj, s.hardness_group, .5))
             self.groups = key
         self.solver.configure(s)
+        solver = self.solver
+        if s.mode == 'SKIN' and s.solver != 'SURFACE':
+            from .volume import Volume
+            device = compute_device(playback)
+            if solver.volume is None or solver.volume.resolution != s.resolution:
+                solver.volume = Volume(solver.initial, self.triangles, s.resolution, solver, device)
+            else:
+                solver.volume.configure(solver, device)
+        else:
+            solver.volume = None
 
     def attach(self, ctx):
         self.layer = ctx.view_layer
@@ -150,7 +160,7 @@ class Body:
                 or not np.array_equal(self.edges, indices(mesh.edges, 'vertices', 2))):
             raise ValueError(src.name + " 拓扑已变化，请确保顶点及边顺序固定")
         s = src.fluxsim
-        self.prepare(obj)
+        self.prepare(obj, scene.fluxsim_play)
         goal = coords(obj)
         if reset:
             self.solver.reset(goal)

@@ -21,6 +21,8 @@ def make_backend(key, pairs, offsets, mobility):
 class Solver:
     def __init__(self, start, constraints):
         self.x = np.array(start, np.float32, order='C', copy=True)
+        self.initial = self.x.copy()
+        self.volume = None
         self.vel = np.zeros_like(self.x)
         self.target = self.x.copy()
         pairs = np.ascontiguousarray(np.concatenate(constraints), np.int32)
@@ -43,7 +45,9 @@ class Solver:
         self.map_key = self.backend_key = self.coeff_key = None
 
     def configure(self, s):
-        if s.backend != self.backend_key:
+        if s.mode == 'SKIN' and s.solver == 'FEM':
+            self.backend = self.backend_key = None
+        elif s.backend != self.backend_key:
             # Keep the previous backend intact until the requested one is ready.
             self.backend = make_backend(s.backend, self.pairs, self.offsets, self.mobility)
             self.backend_key = s.backend
@@ -82,18 +86,22 @@ class Solver:
 
     def kick(self, velocity):
         self.vel += np.asarray(velocity, np.float32) * self.mobility[:, None]
+        if self.volume is not None:
+            self.volume.vel += np.asarray(velocity, np.float32) * self.volume.mobility[:, None]
 
     def reset(self, target):
         self.x[:] = target
         self.target[:] = target
         self.vel.fill(0.)
+        if self.volume is not None:
+            self.volume.reset(self)
 
     def integrate(self, s, target, dt, acceleration, contact, steps):
         """Yield predicted positions before velocity reconstruction for coupled contacts."""
         self.configure(s)
         h = dt / steps
         decay = math.exp(-s.damping * h)
-        coeff = self.coefficients(s, h)
+        coeff = self.coefficients(s, h) if self.backend else None
         # Implicit per-vertex spring. Weight=1 is a true kinematic boundary,
         # not a very stiff spring. Interpolate moving targets at substep rate.
         response = self.frequency2 * h**2
@@ -102,7 +110,7 @@ class Solver:
         drift = move * ((1. - decay) * self.track) + acceleration * h**2
         previous = self.target
         new_rest = self.rest
-        if s.pose_rest > 0.:
+        if self.backend and s.pose_rest > 0.:
             new_rest = self.lengths(target)
             if s.pose_rest < 1.:
                 new_rest = self.rest + s.pose_rest * (new_rest - self.rest)
@@ -114,7 +122,10 @@ class Solver:
             x += vel * (decay * h) + drift
             x += response * (goal - x)
             x[fixed] = goal[fixed]
-            self.backend.solve(x, new_rest, coeff, s.iterations)
+            if self.backend:
+                self.backend.solve(x, new_rest, coeff, s.iterations)
+            if self.volume is not None:
+                self.volume.project(self, s, goal, h, decay, acceleration)
             if s.max_offset > 0.:
                 delta = x - goal
                 dist = np.sqrt(np.einsum('ij,ij->i', delta, delta))
