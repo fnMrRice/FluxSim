@@ -1,8 +1,8 @@
 """FluxSim: shortcuts to Blender's own physics stack. Nothing runs on frame changes."""
 import bpy
-from . import physics, ui
+from . import physics, rounding, ui
 
-CLASSES = (*physics.CLASSES, *ui.CLASSES)
+CLASSES = (*physics.CLASSES, *rounding.CLASSES, *ui.CLASSES)
 
 
 def register():

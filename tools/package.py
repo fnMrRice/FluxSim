@@ -10,7 +10,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "blender_manifest.toml"
-FILES = ("__init__.py", MANIFEST, "physics.py", "ui.py")
+FILES = ("__init__.py", MANIFEST, "physics.py", "rounding.py", "ui.py")
 
 
 def check_archive(path):

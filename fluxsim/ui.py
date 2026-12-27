@@ -84,7 +84,10 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             ui.label(text="已烘焙副本，请选择原件", icon='INFO')
             ui.label(text=obj['_flux_baked_from'].name)
             return
-        if context.mode == 'EDIT_MESH' and modifier(obj, 'SOFT_BODY'):
+        if context.mode == 'EDIT_MESH':
+            ui.operator("fluxsim.round_surface", icon='MOD_SMOOTH')
+            if not modifier(obj, 'SOFT_BODY'):
+                return
             ui.label(text="皮肤模拟 · 局部跟随", icon='MOD_SOFT')
             if cache_locked(modifier(obj, 'SOFT_BODY').point_cache):
                 ui.label(text="请先在物体模式解除缓存")
@@ -124,6 +127,18 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             col.enabled = not cache_locked(md.point_cache)
             (draw_cloth if kind == 'CLOTH' else draw_skin)(col, obj, md)
             draw_cache(ui, md)
+        ui.separator()
+        ui.label(text="编辑模式选点可圆润曲面", icon='EDITMODE_HLT')
+        for md in obj.modifiers:
+            if md.type != 'NODES' or not md.node_group or not md.node_group.get('_fluxsim_round'):
+                continue
+            box = ui.box()
+            box.prop(md, 'show_viewport', text=md.name)
+            for item in md.node_group.interface.items_tree:
+                if item.item_type == 'SOCKET' and item.in_out == 'INPUT':
+                    socket = getattr(md.properties.inputs, item.identifier, None)
+                    if hasattr(socket, 'value'):
+                        box.prop(socket, 'value', text=item.name)
 
 
 CLASSES = (FLUXSIM_OT_Properties, FLUXSIM_PT_Main)
