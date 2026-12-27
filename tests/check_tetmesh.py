@@ -42,6 +42,19 @@ def check(x, tri, resolution):
     scalar = tet.sample((x[:, 0] > 0.).astype(np.float32))
     assert scalar.min() >= 0. and scalar.max() <= 1.000001
     np.testing.assert_allclose(tet.sample(np.ones(len(x))), 1., atol=1.e-6)
+    # Dynamic transfers use a weighted adjoint pair, unlike affine pose sampling.
+    # Their round trip must not reverse the sign of work or amplify a local mode.
+    rng = np.random.default_rng(42)
+    dx = rng.normal(size=x.shape).astype(np.float32)
+    force = rng.normal(size=tet.rest.shape).astype(np.float32)
+    local = tet.boundary_motion(dx)
+    result = tet.boundary_correction(local)
+    assert not local[~tet.boundary].any()
+    np.testing.assert_allclose(np.sum(dx * tet.boundary_correction(force)),
+                               np.sum(local * force * tet._support[:, None]),
+                               rtol=1.e-5, atol=1.e-5)
+    assert np.sum(result * dx) >= -1.e-6
+    assert np.linalg.norm(result) <= np.linalg.norm(dx) + 1.e-5
     return tet, float(det.sum() / 6.)
 
 

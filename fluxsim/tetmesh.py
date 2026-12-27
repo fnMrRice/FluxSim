@@ -196,6 +196,25 @@ class TetMesh:
         self.boundary = np.bincount(corners.ravel(), minlength=len(nodes)) < 8
         self._src, self._position, self._scalar = _bindings(tree, x, tri, nodes, cells, corners)
         self._node, self._weights = _embed(x, cells, corners, shape)
+        # Affine extrapolation is correct for the moving rest pose, but the two
+        # independent embeddings are not an adjoint pair for dynamic feedback.
+        # Use a single nonnegative boundary stencil B for corrections and its
+        # mass-normalized transpose for the reverse transfer.
+        w = np.maximum(self._weights, 0.) * self.boundary[self._node]
+        self._blend = w / np.maximum(w.sum(axis=1, keepdims=True), 1.e-8)
+        self._support = np.bincount(self._node.ravel(), self._blend.ravel(), minlength=len(nodes))
+        self._gather = np.asarray(self._blend / np.maximum(self._support[self._node], 1.e-8),
+                                  dtype=np.float32)
+
+    def boundary_motion(self, displacement):
+        """Average surface offsets on supported boundary nodes, not absolute poses."""
+        return np.column_stack([
+            np.bincount(self._node.ravel(), (self._gather * axis[:, None]).ravel(),
+                        minlength=len(self.rest)) for axis in displacement.T
+        ]).astype(np.float32)
+
+    def boundary_correction(self, correction):
+        return np.einsum("ij,ijk->ik", self._blend, correction[self._node])
 
     def sample(self, surface_values):
         """Map animated positions or scalar weights to the proxy nodes."""

@@ -45,13 +45,17 @@ class Volume:
             self.x += (target - self.target) * (1.-decay)
         stiffness = self.frequency2 * (h*h)
         self.x += (target - self.x) * (stiffness / (1.+stiffness))
-        self.x[g.boundary] = g.sample(solver.x)[g.boundary]
+        # Separate rigid/animated motion from deformation. Reusing the same
+        # boundary stencil in both directions prevents a local oscillation
+        # from growing via two unrelated extrapolations on successive steps.
+        motion = g.boundary_motion(solver.x - goal)
+        self.x[g.boundary] = (target + motion)[g.boundary]
         self.x[self.fixed] = target[self.fixed]
         predicted = self.x.copy()
         self.kernel.project(self.x, target, h, s.young, s.poisson, s.density, s.fem_iterations)
         # Transfer only the FEM correction (not an interpolated surface position);
         # seams and surface features below the voxel pitch retain their detail.
-        delta = g.scatter(self.x - predicted)
+        delta = g.boundary_correction(self.x - predicted)
         solver.x += delta * solver.mobility[:, None]
         if s.max_offset > 0.:
             diff = self.x - target
