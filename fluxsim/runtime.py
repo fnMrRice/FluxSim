@@ -370,44 +370,51 @@ HANDLERS = (('save_pre', cleanup), ('load_pre', cleanup), ('undo_pre', cleanup),
             ('redo_pre', cleanup), ('undo_post', recover), ('redo_post', recover))
 
 
-def bake(ctx, src):
-    """Independent, absolute shape-key cache. Never edit the source mesh or its action."""
+def bake(ctx, sources):
+    """Bake a coordinated trajectory; each output has its own two-key playback curve."""
     if manager.bodies:
         raise ValueError("请先停止预览")
+    if not sources or len(set(sources)) != len(sources) or any(
+            o.type != 'MESH' or o.get('_flux_baked_from') or o.get('_flux_preview') for o in sources):
+        raise ValueError("请选择要烘焙的源网格")
     scene, p = ctx.scene, ctx.scene.fluxsim_play
     lo, hi = p.bake_start, p.bake_end
     if not 1 <= hi-lo <= 599:
         raise ValueError("烘焙范围为 2 到 600 帧")
     old, sub = scene.frame_current, scene.frame_subframe
-    obj = None
+    outputs = []
     wm = ctx.window_manager
     wm.progress_begin(lo, hi+1)
     try:
         scene.frame_set(lo)
-        b = Body(src, ctx.evaluated_depsgraph_get())
+        dg = ctx.evaluated_depsgraph_get()
+        bodies = [Body(src, dg) for src in sources]
         sim = Simulation()
-        if len(b.solver.x) * (hi-lo+1) > 16000000:
+        if sum(len(b.solver.x) for b in bodies) * (hi-lo+1) > 16000000:
             raise ValueError("形态键缓存过大，请缩短区间或减少顶点")
-        obj = clone(ctx, src, " · Flux 烘焙")
-        obj['_flux_baked_from'] = src
-        write(obj.data, b.solver.x)
-        basis = obj.shape_key_add(name="起始姿态", from_mix=False)
-        keys = obj.data.shape_keys
-        keys.use_relative = False
-        basis.interpolation = 'KEY_LINEAR'
+        for b in bodies:
+            obj = clone(ctx, b.source, " · Flux 烘焙")
+            outputs.append(obj)
+            obj['_flux_baked_from'] = b.source
+            write(obj.data, b.solver.x)
+            basis = obj.shape_key_add(name="起始姿态", from_mix=False)
+            obj.data.shape_keys.use_relative = False
+            basis.interpolation = 'KEY_LINEAR'
         dt = scene.render.fps_base / scene.render.fps * p.speed
-        for f in range(lo, hi+1):
-            if f != lo:
-                scene.frame_set(f)
-                sim.advance([b], scene, ctx.evaluated_depsgraph_get(), dt)
+        for f in range(lo+1, hi+1):
+            scene.frame_set(f)
+            sim.advance(bodies, scene, ctx.evaluated_depsgraph_get(), dt)
+            for obj, b in zip(outputs,bodies):
                 key = obj.shape_key_add(name=f"Flux {f}", from_mix=False)
                 key.interpolation = 'KEY_LINEAR'
                 key.data.foreach_set('co', b.solver.x.ravel())
             wm.progress_update(f)
-        animate(obj, lo, hi)
-        return obj
+        for obj in outputs:
+            animate(obj, lo, hi)
+        return outputs
     except Exception:
-        remove_copy(obj)
+        for obj in outputs:
+            remove_copy(obj)
         raise
     finally:
         scene.frame_set(old, subframe=sub)

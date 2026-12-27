@@ -121,7 +121,7 @@ def check():
     # Absolute keys must reproduce live positions, not just store 24 shape names.
     scene.frame_set(37, subframe=.25)
     scene.fluxsim_play.bake_start, scene.fluxsim_play.bake_end = 1, len(skin_cache)
-    baked = runtime.bake(ctx, skin)
+    baked, = runtime.bake(ctx, [skin])
     assert scene.frame_current == 37 and abs(scene.frame_subframe - .25) < 1e-6
     assert baked.data != skin.data and baked.get('_flux_baked_from') == skin
     keys = baked.data.shape_keys

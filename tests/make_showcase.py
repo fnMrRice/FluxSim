@@ -143,7 +143,7 @@ def bake_demo(ctx, kind, name, offset):
     group.name = name
     src.name = name + " · 原件"
     src.fluxsim.backend = 'CPU'
-    result = runtime.bake(ctx, src)
+    result, = runtime.bake(ctx, [src])
     group.objects.link(result)
     ctx.scene.collection.objects.unlink(result)
     result.name = name + " · 烘焙"

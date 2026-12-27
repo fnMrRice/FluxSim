@@ -19,6 +19,18 @@ def driver(ctx):
     return None
 
 
+def sources(context, multi):
+    obj = context.active_object
+    if not obj or obj.type != 'MESH':
+        raise ValueError("请先选择一个网格")
+    result = [obj]
+    if multi:
+        result.extend(o for o in context.selected_objects if o != obj and o.type == 'MESH')
+    if any(o.get('_flux_baked_from') for o in result):
+        raise ValueError("请先返回原件，再选择要解算的网格")
+    return result
+
+
 def fail(op, exc):
     traceback.print_exc()
     op.report({'ERROR'}, (str(exc) or type(exc).__name__)[:220])
@@ -33,13 +45,7 @@ class FLUXSIM_OT_Start(bpy.types.Operator):
 
     def execute(self, context):
         try:
-            src = context.active_object
-            if not src or src.type != 'MESH':
-                raise ValueError("请先选择一个网格")
-            objects = [src]
-            if self.multi:
-                objects += [o for o in context.selected_objects if o != src and o.type == 'MESH']
-            live.start(context, objects)
+            live.start(context, sources(context, self.multi))
             runtime.redraw()
         except Exception as exc:
             return fail(self, exc)
@@ -163,6 +169,7 @@ class FLUXSIM_OT_Bake(bpy.types.Operator):
     bl_label = '烘焙到新副本'
     bl_description = '从所选区间首帧重算，输出绝对形态键；暂时隐藏源物体的视图显示'
     bl_options = {'UNDO'}
+    multi: BoolProperty(default=False)
 
     @classmethod
     def poll(cls, context):
@@ -170,11 +177,12 @@ class FLUXSIM_OT_Bake(bpy.types.Operator):
 
     def execute(self, context):
         try:
-            src = driver(context)
-            baked = runtime.bake(context, src)
-            src.hide_set(True)
-            baked.select_set(True)
-            context.view_layer.objects.active = baked
+            selected = sources(context, self.multi)
+            outputs = runtime.bake(context, selected)
+            for src, baked in zip(selected, outputs):
+                src.hide_set(True)
+                baked.select_set(True)
+            context.view_layer.objects.active = outputs[0]
             self.report({'INFO'}, "副本已生成；默认仍渲染原件，可在面板中切换")
         except Exception as exc:
             return fail(self, exc)
@@ -381,7 +389,10 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             r = box.row(align=True)
             r.prop(p, 'bake_start')
             r.prop(p, 'bake_end')
-            box.operator("fluxsim.bake", icon='SHAPEKEY_DATA')
+            box.label(text="逐帧采样 · 首尾两个关键帧")
+            if not live.bodies and sum(o.type == 'MESH' for o in context.selected_objects) > 1:
+                box.operator("fluxsim.bake", text="联合烘焙所选网格", icon='SHAPEKEY_DATA').multi = True
+            box.operator("fluxsim.bake", text="仅烘焙当前网格")
 
 
 CLASSES = (FLUXSIM_OT_Start, FLUXSIM_OT_Control, FLUXSIM_OT_Preset, FLUXSIM_OT_Assign,
