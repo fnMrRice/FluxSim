@@ -198,7 +198,8 @@ def main():
     ctx.view_layer.update()
     ctx.preferences.filepaths.save_version = 0
     ctx.preferences.filepaths.file_preview_type = 'NONE'
-    filename = str(ROOT / "FluxSim-Demo.blend")
+    (ROOT / 'releases').mkdir(exist_ok=True)
+    filename = str(ROOT / 'releases' / "FluxSim-Demo.blend")
     if bpy.ops.wm.save_as_mainfile(filepath=filename, compress=True) != {'FINISHED'}:
         raise RuntimeError("Could not save " + filename)
     print(f"SAVED {filename}")
