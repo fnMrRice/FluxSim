@@ -40,7 +40,7 @@ def check():
     s = ctx.active_object.fluxsim
     assert (s.mode, s.algorithm, s.backend) == ('CLOTH', 'XPBD', 'CPU')
     assert 'solver' not in s.bl_rna.properties
-    surface = ['XPBD', 'PBD', 'VERLET']
+    surface = ['XPBD', 'PBD', 'VERLET', 'MASS_SPRING', 'PD']
     volume = ['FEM', 'XPBD_FEM', 'PBD_FEM']
     extra = ['WARP_CUDA', 'WARP_CPU'] if mod.HAS_WARP else []
     for mode in ('CLOTH', 'SKIN'):
@@ -53,7 +53,8 @@ def check():
             assert s.algorithm == key
             backends = mod.backend_items(s, ctx)
             assert backends is mod.backend_items(s, None)
-            assert [i[0] for i in backends] == ['CPU', 'CUDA'] + (['WGPU'] if key in surface else []) + extra
+            expected = ['CPU', 'CUDA'] + (['WGPU'] if key in surface else []) + extra
+            assert [i[0] for i in backends] == (['CPU'] if key in {'PD','MASS_SPRING'} else expected)
             for dev, *_ in backends:
                 s.backend = dev
                 assert s.backend == dev

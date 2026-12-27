@@ -15,6 +15,8 @@ SURFACE_ALGORITHMS = [
     ('XPBD', 'XPBD', '用柔顺度和子步内累积的约束乘子控制弹性', 0),
     ('PBD', 'PBD', '直接修正位置，刚度随迭代次数而变化', 1),
     ('VERLET', 'Verlet · 轻量', '位置 Verlet 只投影网格边长，适合绳带和简单低模', 5),
+    ('MASS_SPRING', 'Mass-Spring', '线隐式质量弹簧网络，适合弹力布与弹性表面', 6),
+    ('PD', 'Projective Dynamics', '局部投影和全局稀疏求解，适合高刚度衣料', 7),
 ]
 SKIN_ALGORITHMS = [
     *SURFACE_ALGORITHMS,
@@ -30,6 +32,8 @@ SURFACE_BACKENDS = [
     *WARP_BACKENDS,
 ]
 FEM_BACKENDS = [item for item in SURFACE_BACKENDS if item[0] != 'WGPU']
+IMPLICIT_ALGORITHMS = frozenset(('PD', 'MASS_SPRING'))
+CPU_BACKENDS = SURFACE_BACKENDS[:1]
 
 
 def algorithm_items(self, context):
@@ -37,6 +41,8 @@ def algorithm_items(self, context):
 
 
 def backend_items(self, context):
+    if self.algorithm in IMPLICIT_ALGORITHMS:
+        return CPU_BACKENDS
     return FEM_BACKENDS if self.algorithm in FEM_ALGORITHMS else SURFACE_BACKENDS
 
 
@@ -123,6 +129,10 @@ class FLUXSIM_PG_Settings(bpy.types.PropertyGroup):
                           description="每次更新的时间细分；大时间步会自动增加子步")
     iterations: IntProperty(name="约束迭代", default=5, min=1, max=40, soft_max=15)
     verlet_iterations: IntProperty(name="边长迭代", default=2, min=1, max=20, soft_max=8)
+    cg_steps: IntProperty(name="共轭梯度步数", default=8, min=1, max=64, soft_max=20)
+    pd_iterations: IntProperty(name="投影迭代", default=4, min=1, max=32, soft_max=10)
+    axial_damping: FloatProperty(name="轴向阻尼比", default=.2, min=0., max=1.,
+                                description="抑制弹簧伸缩速度，独立于整体运动阻尼")
     stretch: FloatProperty(name="抗拉伸", default=.94, min=0, max=1)
     shear: FloatProperty(name="抗剪切", default=.70, min=0, max=1, description="四边面双对角线与多边形内部对角线")
     bend: FloatProperty(name="抗弯曲", default=.16, min=0, max=1, description="跨相邻面的二跳距离约束")

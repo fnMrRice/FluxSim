@@ -21,6 +21,10 @@ def dll():
         lib.flux_project_simd.restype = I
         lib.flux_colors.argtypes = [I, I, P, P]
         lib.flux_colors.restype = I
+        lib.flux_pd.argtypes = [I, I, I, I, P, P, P, P, P, P]
+        lib.flux_pd.restype = I
+        lib.flux_springs.argtypes = [I, I, I, P, P, P, P, P, P, C.c_float, P]
+        lib.flux_springs.restype = I
         _DLL = lib
     return _DLL
 
@@ -92,3 +96,33 @@ class Backend:
                                              self.offsets.ctypes.data)
         if result != 0:
             raise RuntimeError(f"CPU 解算错误 ({result})")
+
+
+class Implicit:
+    """Native sparse solvers; retain workspace between substeps and frames."""
+    def __init__(self, algorithm, pairs, mobility):
+        self.algorithm = algorithm
+        self.name = 'CPU · ' + ('Projective Dynamics' if algorithm == 'PD' else 'Mass-Spring')
+        self.pairs = np.ascontiguousarray(pairs, dtype=np.int32)
+        self.w = np.ascontiguousarray(mobility, dtype=np.float32)
+        n, m = len(self.w), len(self.pairs)
+        if self.pairs.shape != (m,2) or self.w.shape != (n,):
+            raise ValueError("请检查弹性网络拓扑")
+        self.scratch = np.empty(32*n if algorithm == 'PD' else 13*n + 6*m, np.float32)
+
+    def solve(self, x, old, rest, weights, s):
+        n, m = len(self.w), len(self.pairs)
+        arrays = ((x, (n,3)), (old, (n,3)), (rest, (m,)), (weights, (m,)))
+        if not x.flags.writeable or any(a.shape != shape or a.dtype != np.float32 or
+                                        not a.flags.c_contiguous for a,shape in arrays):
+            raise ValueError("弹性网络的缓冲区格式错误")
+        data = (self.pairs.ctypes.data, self.w.ctypes.data, x.ctypes.data)
+        if self.algorithm == 'PD':
+            err = dll().flux_pd(n, m, s.pd_iterations, s.cg_steps, *data,
+                                rest.ctypes.data, weights.ctypes.data, self.scratch.ctypes.data)
+        else:
+            err = dll().flux_springs(n, m, s.cg_steps, *data, old.ctypes.data,
+                                     rest.ctypes.data, weights.ctypes.data, s.axial_damping,
+                                     self.scratch.ctypes.data)
+        if err:
+            raise RuntimeError(f"{self.name} 解算错误 ({err})")

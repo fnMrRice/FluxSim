@@ -2,6 +2,7 @@
 import math
 import numpy as np
 from . import cpu
+from .settings import IMPLICIT_ALGORITHMS
 
 
 def make_backend(key, pairs, offsets, mobility, cpu_isa):
@@ -76,7 +77,11 @@ class Solver:
                 self.light_rest = self.rest[self.structural]
         if s.algorithm == 'FEM':
             self.backend = self.backend_key = None
-        elif (s.backend != self.backend_key or
+        elif s.algorithm in IMPLICIT_ALGORITHMS:
+            if self.backend_key is None or getattr(self.backend, 'algorithm', None) != s.algorithm:
+                self.backend = cpu.Implicit(s.algorithm, self.pairs, self.mobility)
+                self.backend_key = 'CPU'
+        elif (s.backend != self.backend_key or isinstance(self.backend, cpu.Implicit) or
               (s.backend == 'CPU' and s.cpu_isa != self.backend.request)):
             # Keep the previous backend intact until the requested one is ready.
             pairs, offsets = (self.light_pairs, self.light_offsets) if light else (self.pairs, self.offsets)
@@ -104,6 +109,13 @@ class Solver:
         base = np.asarray(key[1:4], np.float32)[self.types]
         # Scale the odds of stiffness, keeping both 0 and 1 meaningful.
         k = (base * self.edge_scale) / (1. + base * (self.edge_scale - 1.))
+        if s.algorithm in IMPLICIT_ALGORITHMS:
+            # Dimensionless k is converted to h² times physical spring stiffness
+            # at unit free-node mass. The cap bounds conditioning at slider=1.
+            scale = 10000. if s.algorithm == 'PD' else 2400.
+            self.coeff = np.ascontiguousarray(scale*h*h*k / np.maximum(1.-k, .02), np.float32)
+            self.coeff_key = key
+            return self.coeff
         if s.algorithm in ('XPBD', 'XPBD_FEM'):
             alpha = (0.01 * (1. - k) / np.maximum(k, 1e-6) / h)**2
             gain = 1. / np.maximum(self.w_sum + alpha, 1e-8)
@@ -173,7 +185,9 @@ class Solver:
                 x += vel * (decay * h) + drift
             x += response * (goal - x)
             x[fixed] = goal[fixed]
-            if self.backend:
+            if isinstance(self.backend, cpu.Implicit):
+                self.backend.solve(x, old, new_rest, coeff, s)
+            elif self.backend:
                 self.backend.solve(x, solve_rest, coeff, iterations)
             if self.volume is not None:
                 self.volume.project(self, s, goal, h, decay, acceleration)

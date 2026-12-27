@@ -4,7 +4,7 @@ import traceback
 import bpy
 import bmesh
 from bpy.props import StringProperty, EnumProperty, BoolProperty
-from .settings import apply_preset, PRESETS, FEM_ALGORITHMS
+from .settings import apply_preset, PRESETS, FEM_ALGORITHMS, IMPLICIT_ALGORITHMS
 from . import runtime
 from .runtime import manager as live
 from .demos import create_demo
@@ -365,6 +365,8 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             if preset[1] == s.mode:
                 r.operator("fluxsim.preset", text=preset[0]).preset = ident
         _solver_rows(ui, s)
+        if s.algorithm in IMPLICIT_ALGORITHMS:
+            ui.label(text="此算法使用原生 CPU", icon='INFO')
         volume = s.algorithm in FEM_ALGORITHMS
         surface = s.algorithm != 'FEM'
         ui.prop(p, 'sync')
@@ -385,6 +387,8 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
                 if s.algorithm != 'VERLET':
                     box.prop(s, 'shear', slider=True)
                     box.prop(s, 'bend', slider=True)
+                    if s.algorithm == 'MASS_SPRING':
+                        box.prop(s, 'axial_damping', slider=True)
                 else:
                     box.label(text="轻量模式只约束网格边长")
             if s.mode == 'CLOTH':
@@ -443,7 +447,7 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
                 box.prop(s, 'friction', slider=True)
         box = section(ui, 'quality', '精度与速度')
         if box:
-            if surface and s.backend == 'CPU':
+            if surface and s.backend == 'CPU' and s.algorithm not in IMPLICIT_ALGORITHMS:
                 box.prop(s, 'cpu_isa')
                 from .cpu import select_isa
                 actual = select_isa(s.cpu_isa)
@@ -451,7 +455,11 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
                     box.label(text="本机将使用 " + actual, icon='INFO')
             r = box.row(align=True)
             r.prop(s, 'substeps')
-            if surface:
+            if s.algorithm in IMPLICIT_ALGORITHMS:
+                if s.algorithm == 'PD':
+                    r.prop(s, 'pd_iterations')
+                box.prop(s, 'cg_steps')
+            elif surface:
                 r.prop(s, 'verlet_iterations' if s.algorithm == 'VERLET' else 'iterations')
             if not p.sync:
                 box.prop(p, 'fps')
