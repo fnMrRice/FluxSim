@@ -6,6 +6,7 @@ import bpy
 import numpy as np
 from bpy.app.handlers import persistent
 from .solver import Solver
+from .settings import FEM_ALGORITHMS
 from .topology import build_constraints
 from .collisions import make_contact
 from .bake_keys import animate
@@ -122,10 +123,10 @@ class Body:
             if temporary is not None:
                 bpy.data.meshes.remove(temporary)
         self.groups = None
-        self.prepare(obj, dg.scene.fluxsim_play)
+        self.prepare(obj)
         self.preview = None
 
-    def prepare(self, obj, playback):
+    def prepare(self, obj):
         s = self.source.fluxsim
         if (s.mode == 'CLOTH' and s.tearing) != (self.mapping is not None):
             raise ValueError("撕裂设置已变化，请重新开始预览")
@@ -141,9 +142,9 @@ class Body:
             self.groups = key
         self.solver.configure(s)
         solver = self.solver
-        if s.mode == 'SKIN' and s.solver != 'SURFACE':
+        if s.algorithm in FEM_ALGORITHMS:
             from .volume import Volume
-            device = compute_device(playback)
+            device = compute_device(s.backend)
             if solver.volume is None or solver.volume.resolution != s.resolution:
                 solver.volume = Volume(solver.initial, self.triangles, s.resolution, solver, device)
             else:
@@ -193,7 +194,7 @@ class Body:
                 or not np.array_equal(self.original_edges, indices(mesh.edges, 'vertices', 2))):
             raise ValueError(src.name + " 拓扑已变化，请确保顶点及边顺序固定")
         s = src.fluxsim
-        self.prepare(obj, scene.fluxsim_play)
+        self.prepare(obj)
         goal = coords(obj)
         if self.mapping is not None:
             goal = goal[self.mapping]
@@ -215,14 +216,18 @@ class Body:
             write(self.preview.data, self.solver.x)
 
 
-def compute_device(p):
+def compute_device(backend):
     from . import compute
-    if p.compute.startswith('WARP_'):
-        return 'warp:cuda:0' if p.compute == 'WARP_CUDA' else 'warp:cpu'
-    if p.compute == 'CUDA':
+    if backend.startswith('WARP_'):
+        return 'warp:cuda:0' if backend == 'WARP_CUDA' else 'warp:cpu'
+    if backend == 'CUDA':
         compute.driver()
         return 'cuda:0'
-    return 'cuda:0' if p.compute == 'AUTO' and compute.available() else 'cpu'
+    if backend == 'AUTO':
+        return 'cuda:0' if compute.available() else 'cpu'
+    if backend == 'CPU':
+        return 'cpu'
+    raise ValueError("请选择可用于体积或碰撞的后端")
 
 
 class Simulation:
@@ -242,7 +247,7 @@ class Simulation:
         counts = [max(minimum, s.substeps) for s in configs]
         if enabled:
             counts = [max(counts)] * len(bodies)
-            self.device = compute_device(p)
+            self.device = compute_device(p.compute)
             key = (self.device, tuple((id(b), b.solver.seam.version if b.solver.seam else 0)
                                       for b in bodies))
             if self.key != key:

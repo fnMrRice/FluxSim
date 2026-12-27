@@ -9,6 +9,58 @@ WARP_BACKENDS = [
     ('WARP_CPU', 'Warp CPU', '使用 NVIDIA Warp 的 CPU 内核', 11),
 ] if HAS_WARP else []
 
+# Keep dynamic enum lists (including all their strings) alive for Blender RNA.
+# IDs are persisted in .blend files, independently of which rows are visible.
+SURFACE_ALGORITHMS = [
+    ('XPBD', 'XPBD', '用柔顺度和子步内累积的约束乘子控制弹性', 0),
+    ('PBD', 'PBD', '直接修正位置，刚度随迭代次数而变化', 1),
+]
+SKIN_ALGORITHMS = [
+    *SURFACE_ALGORITHMS,
+    ('FEM', '体积 FEM', '用四面体弹性体求解封闭网格的内部形变', 2),
+    ('XPBD_FEM', 'XPBD + FEM', '结合 XPBD 表面约束与三维体积 FEM', 3),
+    ('PBD_FEM', 'PBD + FEM', '结合 PBD 表面约束与三维体积 FEM', 4),
+]
+FEM_ALGORITHMS = frozenset(('FEM', 'XPBD_FEM', 'PBD_FEM'))
+SURFACE_BACKENDS = [
+    ('CPU', 'CPU · C++', '本机原生求解，适合中小网格', 0),
+    ('CUDA', 'CUDA · 原生', '使用预编译的原生 CUDA 内核', 1),
+    ('WGPU', 'WebGPU · wgpu', '通过 WebGPU 计算着色器执行距离约束', 2),
+    *WARP_BACKENDS,
+]
+FEM_BACKENDS = [item for item in SURFACE_BACKENDS if item[0] != 'WGPU']
+
+
+def algorithm_items(self, context):
+    return SKIN_ALGORITHMS if self.mode == 'SKIN' else SURFACE_ALGORITHMS
+
+
+def backend_items(self, context):
+    return FEM_BACKENDS if self.algorithm in FEM_ALGORITHMS else SURFACE_BACKENDS
+
+
+def _algorithm_get(self):
+    value = self.get('_algorithm_id', 0)
+    if self.mode == 'CLOTH' and value not in (0, 1):
+        return 1 if value == 4 else 0
+    return value
+
+
+def _algorithm_set(self, value):
+    self['_algorithm_id'] = value
+    # A new algorithm can exclude an existing backend. Normalize the raw ID
+    # before Blender tries to look up a now-hidden enum item.
+    self['_backend_id'] = _backend_get(self)
+
+
+def _backend_get(self):
+    value = self.get('_backend_id', 0)
+    return value if any(value == i[3] for i in backend_items(self, None)) else 0
+
+
+def _backend_set(self, value):
+    self['_backend_id'] = value
+
 # stretch, shear, bend, pose stiffness (Hz), drag, max travel, gravity, follow rest lengths.
 PRESETS = {
     "COTTON": ("棉布",     "CLOTH", .94, .70, .16, 0.,  1.6, 0.,   1., 0.),
@@ -32,6 +84,8 @@ def apply_preset(s, ident):
 
 
 def _change_mode(self, context):
+    if self.mode == 'CLOTH':
+        self['_algorithm_id'] = _algorithm_get(self)
     _set_material(self, PRESETS["SOFT" if self.mode == 'SKIN' else "COTTON"])
 
 
@@ -44,10 +98,10 @@ class FLUXSIM_PG_Settings(bpy.types.PropertyGroup):
         ('CLOTH', '布料', '默认保持初始裁片长度，按顶点权重连接运动中的骨架'),
         ('SKIN', '皮肤', '默认持续跟随变形后的表面，模拟软组织的惯性和回弹')],
         default='CLOTH', update=_change_mode)
-    solver: EnumProperty(name="皮肤求解器", items=[
-        ('SURFACE', '表面', '仅使用 XPBD 或 PBD 表面约束'),
-        ('FEM', '体积 FEM', '以四面体弹性体求解封闭网格的内部形变'),
-        ('HYBRID', '混合', '在表面求解之后耦合三维体积 FEM')], default='SURFACE')
+    algorithm: EnumProperty(name="实现算法", items=algorithm_items, default=0,
+                            get=_algorithm_get, set=_algorithm_set)
+    backend: EnumProperty(name="计算后端", items=backend_items, default=0,
+                          get=_backend_get, set=_backend_set)
     resolution: IntProperty(name="体网格分辨率", min=4, max=36, default=12,
                             description="沿最长轴的单元数。修改此值将重新划分内部四面体")
     young: FloatProperty(name="杨氏模量 (Pa)", min=10., max=1.e8, soft_max=150000.,
@@ -56,14 +110,6 @@ class FLUXSIM_PG_Settings(bpy.types.PropertyGroup):
                            description="越接近 0.5 越难压缩")
     density: FloatProperty(name="密度 (kg/m³)", min=1., max=30000., soft_max=2500., default=1000.)
     fem_iterations: IntProperty(name="FEM 迭代", default=5, min=1, max=32)
-    algorithm: EnumProperty(name="表面求解器", items=[
-        ('XPBD', 'XPBD', '用柔顺度和子步内累积的约束乘子控制弹性'),
-        ('PBD', 'PBD', '直接修正位置，刚度随迭代次数而变化')], default='XPBD')
-    backend: EnumProperty(name="计算后端", items=[
-        ('CPU', 'CPU · C++', '本机原生求解，适合中小网格', 0),
-        ('CUDA', 'CUDA · 原生', '预编译的 GPU 约束内核与 CUDA 计算图', 1),
-        ('WGPU', 'WebGPU · wgpu', '通过 WebGPU 计算着色器执行距离约束', 2),
-        *WARP_BACKENDS], default='CPU')
     cpu_isa: EnumProperty(name="CPU 指令集", items=[
         ('AUTO', '自动检测', '按当前处理器与操作系统支持的指令集分派'),
         ('SCALAR', '标量基准', '用于检查结果和测量加速比'),
@@ -128,10 +174,10 @@ class FLUXSIM_PG_Playback(bpy.types.PropertyGroup):
     mutual: BoolProperty(name="所选网格互撞", default=False,
                          description="使用「全部所选」同步求解，布料和皮肤相互传递接触反力")
     contact_iterations: IntProperty(name="接触迭代", min=1, max=16, default=3)
-    compute: EnumProperty(name="体积与接触", items=[
+    compute: EnumProperty(name="碰撞后端", items=[
         ('AUTO', '自动 · 优先 CUDA', '优先使用原生 CUDA，也支持原生 CPU', 0),
         ('CUDA', 'CUDA · 原生', '使用第一张支持 CUDA 的 NVIDIA 显卡', 1),
-        ('CPU', 'CPU · C++', '使用原生 C++ 执行体积与接触内核', 2),
+        ('CPU', 'CPU · C++', '使用原生 C++ 执行接触内核', 2),
         *WARP_BACKENDS], default='AUTO')
     fps: IntProperty(name="目标帧率", default=60, min=10, max=120)
     sync: BoolProperty(name="跟随时间轴", default=False,

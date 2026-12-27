@@ -4,10 +4,18 @@ import traceback
 import bpy
 import bmesh
 from bpy.props import StringProperty, EnumProperty, BoolProperty
-from .settings import apply_preset, PRESETS
+from .settings import apply_preset, PRESETS, FEM_ALGORITHMS
 from . import runtime
 from .runtime import manager as live
 from .demos import create_demo
+
+
+def _solver_rows(layout, settings):
+    col = layout.column(align=True)
+    for field, label in (('algorithm', '实现算法：'), ('backend', '计算后端：')):
+        row = col.split(factor=.36, align=True)
+        row.label(text=label)
+        row.prop(settings, field, text='')
 
 
 def driver(ctx):
@@ -356,19 +364,9 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
         for ident, preset in PRESETS.items():
             if preset[1] == s.mode:
                 r.operator("fluxsim.preset", text=preset[0]).preset = ident
-        if s.mode == 'SKIN':
-            ui.row().prop(s, 'solver', expand=True)
-        volume = s.mode == 'SKIN' and s.solver != 'SURFACE'
-        surface = s.mode == 'CLOTH' or s.solver != 'FEM'
-        if surface:
-            ui.row().prop(s, 'algorithm', expand=True)
-            ui.prop(s, 'backend', text='表面后端')
-            if s.backend == 'CPU':
-                ui.prop(s, 'cpu_isa')
-                from .cpu import select_isa
-                actual = select_isa(s.cpu_isa)
-                if s.cpu_isa not in ('AUTO', actual):
-                    ui.label(text="本机将使用 " + actual, icon='INFO')
+        _solver_rows(ui, s)
+        volume = s.algorithm in FEM_ALGORITHMS
+        surface = s.algorithm != 'FEM'
         ui.prop(p, 'sync')
         ui.prop(s, 'self_collision')
         if s.mode == 'CLOTH':
@@ -384,8 +382,6 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
         ui.prop(p, 'mutual')
         if p.mutual and not live.bodies:
             ui.label(text="多选模拟网格，点「全部所选」")
-        if volume or s.self_collision or p.mutual:
-            ui.prop(p, 'compute')
         if volume:
             box = section(ui, 'fem', '三维体积 FEM', False)
             if box:
@@ -426,6 +422,7 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             box.prop(s, 'impulse')
         box = section(ui, 'contact', '接触与碰撞')
         if box:
+            box.prop(p, 'compute')
             if s.self_collision or p.mutual:
                 box.prop(s, 'contact_radius')
                 if p.mutual:
@@ -443,6 +440,12 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
                 box.prop(s, 'friction', slider=True)
         box = section(ui, 'quality', '精度与速度')
         if box:
+            if surface and s.backend == 'CPU':
+                box.prop(s, 'cpu_isa')
+                from .cpu import select_isa
+                actual = select_isa(s.cpu_isa)
+                if s.cpu_isa not in ('AUTO', actual):
+                    box.label(text="本机将使用 " + actual, icon='INFO')
             r = box.row(align=True)
             r.prop(s, 'substeps')
             if surface:

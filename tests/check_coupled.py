@@ -23,7 +23,7 @@ api = bpy.ops.fluxsim
 assert api.demo(kind='PAIR') == {'FINISHED'}
 scarf = ctx.active_object
 cushion, = [o for o in ctx.selected_objects if o != scarf]
-assert scarf.fluxsim.self_collision and cushion.fluxsim.solver == 'HYBRID' and p.mutual
+assert scarf.fluxsim.self_collision and cushion.fluxsim.algorithm == 'XPBD_FEM' and p.mutual
 assert p.sync
 scene.render.fps = 24
 scene.render.fps_base = 1.
@@ -67,12 +67,17 @@ try:
     p.compute='CUDA'
     m.step(ctx,1./24.)
     assert m.simulation.device=='cuda:0'
+    original_backend = cushion.fluxsim.backend
     if fluxsim.settings.HAS_WARP:
         for dev in ['WARP_CPU','WARP_CUDA']:
             p.compute=dev
+            cushion.fluxsim.backend = dev
             m.step(ctx,1./24.)
             assert m.simulation.device.startswith('warp:')
+            assert m.bodies[1].solver.backend_key == dev
+            assert m.bodies[1].solver.volume.material_key[0] == m.simulation.device
             assert all(np.isfinite(b.solver.x).all() for b in m.bodies)
+    cushion.fluxsim.backend = original_backend
     p.compute='AUTO'
     m.stop()
     for ob in [cushion,scarf]:

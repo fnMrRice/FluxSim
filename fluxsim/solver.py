@@ -49,7 +49,7 @@ class Solver:
         self.map_key = self.backend_key = self.coeff_key = None
 
     def configure(self, s):
-        if s.mode == 'SKIN' and s.solver == 'FEM':
+        if s.algorithm == 'FEM':
             self.backend = self.backend_key = None
         elif (s.backend != self.backend_key or
               (s.backend == 'CPU' and s.cpu_isa != self.backend.request)):
@@ -78,7 +78,7 @@ class Solver:
         base = np.asarray(key[1:4], np.float32)[self.types]
         # Scale the odds of stiffness, keeping both 0 and 1 meaningful.
         k = (base * self.edge_scale) / (1. + base * (self.edge_scale - 1.))
-        if s.algorithm == 'XPBD':
+        if s.algorithm in ('XPBD', 'XPBD_FEM'):
             alpha = (0.01 * (1. - k) / np.maximum(k, 1e-6) / h)**2
             gain = 1. / np.maximum(self.w_sum + alpha, 1e-8)
         else:

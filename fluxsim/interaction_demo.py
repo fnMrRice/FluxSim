@@ -30,7 +30,7 @@ def _cushion(group, center, first):
         pins.add(list(range(1 + (i - 1) * sectors, 1 + i * sectors)), w, 'REPLACE')
     s = obj.fluxsim
     apply_preset(s, 'SOFT')
-    s.solver = 'HYBRID'
+    s.algorithm = 'XPBD_FEM'
     s.pin_group = pins.name
     s.resolution = 10
     s.contact_mass = 5.

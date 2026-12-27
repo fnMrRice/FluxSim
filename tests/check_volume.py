@@ -25,7 +25,7 @@ p = scene.fluxsim_play
 api.demo(kind='SKIN')
 src = ctx.active_object
 s = src.fluxsim
-s.solver = 'FEM'
+s.algorithm = 'FEM'
 s.resolution = 12
 p.compute = 'CPU'
 dt = 1./24.
@@ -33,7 +33,7 @@ dt = 1./24.
 
 def run(dev):
     scene.frame_set(1)
-    p.compute = dev
+    s.backend = dev
     m.start(ctx, [src])
     body = m.current
     solver = body.solver
@@ -41,6 +41,7 @@ def run(dev):
     frames = []
     try:
         v = solver.volume
+        assert v.material_key[0] == ('cuda:0' if dev == 'CUDA' else 'cpu')
         start = v.x.copy()
         times = []
         for frame in range(2, 54):
@@ -68,24 +69,28 @@ try:
     error = np.abs(cpu-gpu).max()
     print('VOLUME_CPU_CUDA max_err=%.7f' % error)
     assert error < .001
-    s.solver = 'SURFACE'
+    s.algorithm = 'XPBD'
     scene.frame_set(1)
     m.start(ctx, [src])
     body = m.current
     a = body.solver
     a.kick((1., 0., 0.))
-    for n, (family, algorithm, backend, compute) in enumerate((
-        ('SURFACE','PBD','CPU','CPU'), ('SURFACE','XPBD','CUDA','CUDA'),
-        ('FEM','XPBD','CUDA','CUDA'), ('HYBRID','XPBD','CUDA','CUDA'),
-        ('HYBRID','PBD','CPU','CPU'), ('FEM','PBD','CPU','CPU'),
-        ('SURFACE','XPBD','CPU','CPU')), start=2):
-        s.solver, s.algorithm, s.backend, p.compute = family, algorithm, backend, compute
+    for n, (algorithm, backend) in enumerate((
+        ('PBD','CPU'), ('XPBD','CUDA'), ('FEM','CUDA'), ('XPBD_FEM','CUDA'),
+        ('PBD_FEM','CPU'), ('FEM','CPU'), ('XPBD','CPU')), start=2):
+        s.algorithm, s.backend = algorithm, backend
+        # Explicitly disagree so using the scene's contact device for FEM fails.
+        p.compute = 'CPU' if backend == 'CUDA' else 'CUDA'
         scene.frame_set(n)
         x, vel = a.x.copy(), a.vel.copy()
-        body.prepare(src.evaluated_get(ctx.evaluated_depsgraph_get()), p)
+        body.prepare(src.evaluated_get(ctx.evaluated_depsgraph_get()))
         assert body.solver is a and np.array_equal(x, a.x) and np.array_equal(vel,a.vel)
-        assert (a.volume is not None) == (family != 'SURFACE')
-        assert (a.backend is not None) == (family != 'FEM')
+        assert (a.volume is not None) == (algorithm in fluxsim.settings.FEM_ALGORITHMS)
+        assert (a.backend is not None) == (algorithm != 'FEM')
+        if a.volume:
+            assert a.volume.material_key[0] == ('cuda:0' if backend == 'CUDA' else 'cpu')
+        if a.backend:
+            assert a.backend_key == backend
         m.step(ctx,dt)
         assert np.isfinite(a.x).all()
     print('SWITCH_OK surface FEM hybrid XPBD PBD CUDA CPU state_preserved')
@@ -93,7 +98,7 @@ try:
     api.demo(kind='CLOTH')
     cloth = ctx.active_object
     cloth.fluxsim.mode = 'SKIN'
-    cloth.fluxsim.solver = 'FEM'
+    cloth.fluxsim.algorithm = 'FEM'
     try:
         m.start(ctx,[cloth])
     except ValueError as e:

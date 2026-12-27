@@ -91,7 +91,7 @@ a = m.current.solver
 for algorithm in ('XPBD', 'PBD'):
     reference = None
     s.algorithm = algorithm
-    for key in [i.identifier for i in s.bl_rna.properties['backend'].enum_items]:
+    for key, *_ in settings.backend_items(s, ctx):
         scene.frame_set(1)
         s.backend = key
         control('RESET')
