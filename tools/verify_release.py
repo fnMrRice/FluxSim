@@ -66,6 +66,7 @@ def verify(exe, archive):
         run(Path(__file__).resolve(), "install", tmp, archive)
         run(ROOT / "tests" / "check_blender_native.py", "--installed")
         run(ROOT / "tests" / "check_round_surface.py", "--installed")
+        run(ROOT / "tests" / "check_skin_fem.py", "--installed")
         run(Path(__file__).resolve(), "remove", tmp, archive)
     print("RELEASE_OK", archive.name)
 

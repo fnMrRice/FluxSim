@@ -1,4 +1,4 @@
-"""Build and validate the dependency-free FluxSim extension (Python 3.11+)."""
+"""Build and validate the Windows x64 FluxSim extension (Python 3.11+, MSVC)."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -10,7 +10,13 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "blender_manifest.toml"
-FILES = ("__init__.py", MANIFEST, "physics.py", "rounding.py", "ui.py")
+KERNEL = "tissue_xpbd.dll"
+FILES = ("__init__.py", MANIFEST, "physics.py", "rounding.py", "ui.py",
+         "skin.py", "tissue.py", "tissue_cache.py", "tissue_ui.py", KERNEL)
+
+
+def source_file(name):
+    return ROOT / ("build" if name == KERNEL else "fluxsim") / name
 
 
 def check_archive(path):
@@ -18,7 +24,7 @@ def check_archive(path):
         if sorted(archive.namelist()) != sorted(FILES):
             raise ValueError("Unexpected or duplicate extension files")
         for name in FILES:
-            if archive.read(name) != (ROOT / "fluxsim" / name).read_bytes():
+            if archive.read(name) != source_file(name).read_bytes():
                 raise ValueError(f"Archive differs from source: {name}")
 
 
@@ -35,11 +41,12 @@ def main():
         raise ValueError("Invalid extension version")
     output = ROOT / "releases" / f"FluxSim-{version}.zip"
     output.parent.mkdir(exist_ok=True)
+    subprocess.run([str(ROOT / "native" / "build.cmd")], cwd=ROOT, check=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         path = Path(temp) / output.name
         with zipfile.ZipFile(path, "w") as archive:
             for name in FILES:
-                data = (source / name).read_bytes()
+                data = source_file(name).read_bytes()
                 if name.endswith(".py"):
                     compile(data, name, "exec")
                 # Normalize timestamps, OS and mode independently of the checkout.

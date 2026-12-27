@@ -5,7 +5,7 @@ from bpy.props import EnumProperty, FloatProperty, IntProperty
 
 SIMULATIONS = (
     ('CLOTH', "布料", "使用 Blender 布料和原生预设"),
-    ('SOFT_BODY', "皮肤模拟", "使用 Blender 软体跟随骨骼或形态键"),
+    ('SOFT_BODY', "原生软体", "使用 Blender 软体跟随骨骼或形态键"),
 )
 KINDS = (*SIMULATIONS, ('COLLISION', "碰撞体", "供布料和软体碰撞"))
 NAMES = {key: label for key, label, _ in KINDS}
@@ -41,7 +41,8 @@ class FLUXSIM_OT_AddPhysics(bpy.types.Operator):
         if modifier(obj, self.kind):
             self.report({'INFO'}, "已使用现有" + NAMES[self.kind])
             return {'FINISHED'}
-        if self.kind != 'COLLISION' and any(m.type in {'CLOTH', 'SOFT_BODY'} for m in obj.modifiers):
+        if self.kind != 'COLLISION' and (obj.fluxsim_skin.enabled or
+                                        any(m.type in {'CLOTH', 'SOFT_BODY'} for m in obj.modifiers)):
             self.report({'WARNING'}, "请使用独立网格，避免同一表面重复解算")
             return {'CANCELLED'}
         stack = obj.modifiers
@@ -80,7 +81,7 @@ class FLUXSIM_OT_AddPhysics(bpy.types.Operator):
 
 class FLUXSIM_OT_SkinRegion(bpy.types.Operator):
     bl_idname = 'fluxsim.skin_region'
-    bl_label = "设置皮肤区域"
+    bl_label = "设置软体区域"
     bl_description = "将选区写入独立的软体目标组，未指定区域跟随动画。保留骨骼权重"
     bl_options = {'REGISTER', 'UNDO'}
     follow: FloatProperty(name="选区跟随", default=.70, min=0., max=1.,
@@ -117,7 +118,7 @@ class FLUXSIM_OT_SkinRegion(bpy.types.Operator):
         # Never write to a pre-existing rig or user-specified goal group.
         new = group is None
         if new:
-            group = obj.vertex_groups.new(name="FluxSim · 皮肤跟随")
+            group = obj.vertex_groups.new(name="FluxSim · 软体跟随")
             obj['_fluxsim_skin_group'] = group.name
         layer = bm.verts.layers.deform.verify()
         idx = group.index

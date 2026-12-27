@@ -1,6 +1,7 @@
 """3D View sidebar: edit native RNA rather than copying it to plugin preferences."""
 import bpy
 from .physics import KINDS, modifier, cache_locked, mesh_ready
+from .skin import conflict
 
 
 class FLUXSIM_OT_Properties(bpy.types.Operator):
@@ -68,7 +69,7 @@ def draw_skin(box, obj, md):
 
 
 class FLUXSIM_PT_Main(bpy.types.Panel):
-    bl_label = "FluxSim · 原生物理"
+    bl_label = "FluxSim · 物理"
     bl_idname = "FLUXSIM_PT_main"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -86,9 +87,11 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             return
         if context.mode == 'EDIT_MESH':
             ui.operator("fluxsim.round_surface", icon='MOD_SMOOTH')
+            if obj.fluxsim_skin.enabled:
+                ui.operator("fluxsim.fem_region", icon='GROUP_VERTEX')
             if not modifier(obj, 'SOFT_BODY'):
                 return
-            ui.label(text="皮肤模拟 · 局部跟随", icon='MOD_SOFT')
+            ui.label(text="原生软体 · 局部跟随", icon='MOD_SOFT')
             if cache_locked(modifier(obj, 'SOFT_BODY').point_cache):
                 ui.label(text="请先在物体模式解除缓存")
             else:
@@ -102,10 +105,16 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
         ui.label(text=obj.name, icon='MESH_DATA')
         ui.operator("fluxsim.properties", icon='PHYSICS')
         has_sim = any(m.type in {'CLOTH', 'SOFT_BODY'} for m in obj.modifiers)
-        if not has_sim:
+        if obj.fluxsim_skin.enabled:
+            ui.label(text="软组织 · XPBD + FEM", icon='MOD_SOFT')
+            ui.label(text="在物理属性调整参数和缓存")
+        elif not has_sim and not conflict(obj):
+            ui.operator("fluxsim.skin_enable", text="软组织 · XPBD + FEM", icon='MOD_SOFT')
             row = ui.row(align=True)
             row.operator("fluxsim.add_physics", text="添加布料", icon='MOD_CLOTH').kind = 'CLOTH'
-            row.operator("fluxsim.add_physics", text="皮肤模拟", icon='MOD_SOFT').kind = 'SOFT_BODY'
+            row.operator("fluxsim.add_physics", text="原生软体", icon='MOD_SOFT').kind = 'SOFT_BODY'
+        elif not has_sim:
+            ui.label(text="缓存回放中，模拟请选择源网格", icon='INFO')
         else:
             row = ui.row(align=True)
             row.operator("screen.frame_jump", text="回到首帧", icon='REW').end = False

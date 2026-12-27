@@ -1,15 +1,20 @@
-"""FluxSim: shortcuts to Blender's own physics stack. Nothing runs on frame changes."""
+"""FluxSim: native physics and local volumetric tissue. No playback handlers."""
 import bpy
-from . import physics, rounding, ui
+from . import physics, rounding, skin, tissue, tissue_ui, ui
 
-CLASSES = (*physics.CLASSES, *rounding.CLASSES, *ui.CLASSES)
+CLASSES = (*physics.CLASSES, *rounding.CLASSES, *skin.CLASSES, *tissue_ui.CLASSES, *ui.CLASSES)
 
 
 def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
+    bpy.types.Object.fluxsim_skin = bpy.props.PointerProperty(type=skin.FLUXSIM_PG_Tissue)
+    bpy.types.PHYSICS_PT_add.append(tissue_ui.draw_skin_button)
 
 
 def unregister():
+    bpy.types.PHYSICS_PT_add.remove(tissue_ui.draw_skin_button)
+    del bpy.types.Object.fluxsim_skin
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
+    tissue.release()
