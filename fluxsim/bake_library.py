@@ -6,11 +6,13 @@ import bpy
 
 from . import sparse
 
+FOLDER = "FluxSim-Vertices"
+
 
 def directory():
     if not bpy.data.filepath:
         raise ValueError("请先保存工程，再写入外部动作库")
-    return Path(bpy.data.filepath).parent / "动作库"
+    return Path(bpy.data.filepath).parent / FOLDER
 
 
 def cache(obj):

@@ -187,7 +187,7 @@ class FLUXSIM_PG_Settings(bpy.types.PropertyGroup):
 
 class FLUXSIM_PG_Playback(bpy.types.PropertyGroup):
     external_bake: BoolProperty(name="写入外部动作库", default=False,
-                                description="将逐帧顶点数据保存到工程旁的「动作库」目录，主文件使用相对链接")
+                                description="将逐帧顶点数据保存到工程旁的 FluxSim-Vertices 目录，主文件使用相对链接")
     compact_skin: BoolProperty(name="精简皮肤缓存", default=True,
                                description="只记录与原件动画有偏差的点；更改骨架动作、拓扑或原件修改器后需重新烘焙")
     settle_frames: IntProperty(name="静置预解算帧数", default=0, min=0, max=240, soft_max=72,

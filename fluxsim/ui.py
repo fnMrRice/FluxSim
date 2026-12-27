@@ -521,7 +521,8 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             box.prop(p, 'external_bake')
             if p.external_bake:
                 box.prop(p, 'compact_skin')
-                box.label(text="//动作库/" if bpy.data.filepath else "请先保存工程", icon='FILE_FOLDER')
+                box.label(text=f"//{bake_library.FOLDER}/" if bpy.data.filepath else "请先保存工程",
+                          icon='FILE_FOLDER')
             if not live.bodies and sum(o.type == 'MESH' for o in context.selected_objects) > 1:
                 box.operator("fluxsim.bake", text="联合烘焙所选网格", icon='SHAPEKEY_DATA').multi = True
             box.operator("fluxsim.bake", text="仅烘焙当前网格")

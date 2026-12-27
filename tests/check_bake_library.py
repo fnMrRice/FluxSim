@@ -48,7 +48,7 @@ def library(obj):
     lib = obj.data.library
     assert lib and lib.filepath.startswith('//'), obj.name
     path = Path(bpy.path.abspath(lib.filepath)).resolve()
-    assert path.is_relative_to(Path.cwd()) and path.is_file()
+    assert path.parent == Path.cwd().resolve() / 'FluxSim-Vertices' and path.is_file()
     return path
 
 
