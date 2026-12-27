@@ -29,13 +29,25 @@ class Solver:
         self.seam = None
         self.vel = np.zeros_like(self.x)
         self.target = self.x.copy()
+        self._topology(constraints)
+
+    def _topology(self, constraints):
         pairs = np.ascontiguousarray(np.concatenate(constraints), np.int32)
-        order, self.offsets = cpu.ordering(len(start), pairs)
+        order, self.offsets = cpu.ordering(len(self.x), pairs)
         self.pairs = pairs[order]
         self.i, self.j = self.pairs.T
         self.types = np.repeat(np.arange(3, dtype=np.int32), list(map(len, constraints)))[order]
-        self.rest = self.lengths(self.x)
+        self.rest = self.lengths(self.initial)
         self.map_key = self.backend = self.backend_key = self.coeff_key = None
+
+    def remesh(self, parents, constraints, s):
+        # Newly freed sectors inherit the exact previous deformation and motion.
+        self.x, self.vel = self.x[parents], self.vel[parents]
+        self.initial, self.target = self.initial[parents], self.target[parents]
+        self._topology(constraints)
+        self.set_weights(self.pin[parents], self.hardness[parents])
+        self.seam.bind(self)
+        self.configure(s)
 
     def lengths(self, x):
         d = x[self.i] - x[self.j]
@@ -100,8 +112,6 @@ class Solver:
         self.vel.fill(0.)
         if self.volume is not None:
             self.volume.reset(self)
-        if self.seam is not None:
-            self.seam.reset()
 
     def integrate(self, s, target, dt, acceleration, contact, steps):
         """Yield predicted positions before velocity reconstruction for coupled contacts."""
@@ -144,7 +154,7 @@ class Solver:
                 contact.project(x, old, self.free, s.friction)
             yield old
             if self.seam is not None:
-                self.seam.project(x, self.mobility, s, h)
+                self.seam.sample(x, new_rest, self.free, s, h)
             np.subtract(x, old, out=vel)
             vel /= h
         if not (np.isfinite(x).all() and np.isfinite(vel).all()):

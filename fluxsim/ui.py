@@ -170,7 +170,7 @@ class FLUXSIM_OT_Mark(bpy.types.Operator):
         marked = [e for e in bm.edges if e.select and not e.hide and (self.clear or e.is_manifold)]
         for edge in marked:
             edge[layer] = not self.clear
-        obj.fluxsim.tearing = any(e[layer] for e in bm.edges)
+        obj.fluxsim.tear_scope = 'MARKED' if any(e[layer] for e in bm.edges) else 'OFF'
         bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
         self.report({'INFO'}, f"已更新 {len(marked)} 条边")
         return {'FINISHED'}
@@ -323,7 +323,7 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
                 box.label(text=f"{v.kernel.name}  ·  {len(v.grid.tets):,} 四面体", icon='CHECKMARK')
             if b.solver.seam:
                 seam = b.solver.seam
-                box.label(text=f"已断 {seam.count} / {len(seam.sources)}   ·   拉开比 {seam.peak:.3f}")
+                box.label(text=f"已断 {seam.count} / {len(seam.sources)}   ·   拉伸 {seam.peak:.1%}")
             if live.simulation.device:
                 box.label(text="接触 · " + live.simulation.device.upper())
             r = box.row(align=True)
@@ -369,16 +369,6 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
         surface = s.algorithm != 'FEM'
         ui.prop(p, 'sync')
         ui.prop(s, 'self_collision')
-        if s.mode == 'CLOTH':
-            r = ui.row()
-            r.enabled = not live.bodies
-            r.prop(s, 'tearing')
-            if s.tearing:
-                box = ui.box()
-                box.prop(s, 'tear_threshold')
-                box.prop(s, 'tear_delay')
-                if not live.bodies:
-                    box.label(text="编辑模式下选边，再标记可撕边")
         ui.prop(p, 'mutual')
         if p.mutual and not live.bodies:
             ui.label(text="多选模拟网格，点「全部所选」")
@@ -393,6 +383,15 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             if surface:
                 for k in ('stretch', 'shear', 'bend'):
                     box.prop(s, k, slider=True)
+            if s.mode == 'CLOTH':
+                r = box.row()
+                r.enabled = not live.bodies
+                r.prop(s, 'tear_scope')
+                if s.tear_scope != 'OFF':
+                    box.prop(s, 'max_strain')
+                    box.prop(s, 'tear_delay')
+                    if s.tear_scope == 'MARKED' and not live.bodies:
+                        box.label(text="编辑模式下选边，再标记可撕边")
             for k in ('follow_hz','damping','max_offset'):
                 box.prop(s, k)
             if surface:

@@ -117,9 +117,9 @@ def create_demo(ctx):
     s.mode = 'CLOTH'
     apply_preset(s, 'COTTON')
     s.pin_group = pins.name
-    s.tearing = True
-    s.tear_threshold = 1.
-    s.tear_delay = .12
+    s.tear_scope = 'MARKED'
+    s.max_strain = 20.
+    s.tear_delay = 0.
     s.follow_hz = 1.5
     s.damping = 10.
     s.pose_rest = 0.

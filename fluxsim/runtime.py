@@ -30,12 +30,16 @@ def indices(collection, prop, width):
     return a
 
 
-def topology(mesh, edges, tris):
+def face_data(mesh):
     counts = indices(mesh.polygons, 'loop_total', 1).ravel()
     start = indices(mesh.polygons, 'loop_start', 1).ravel()[counts == 4]
     loops = indices(mesh.loops, 'vertex_index', 1).ravel()
     quads = loops[start[:, None] + np.arange(4)]
-    return build_constraints(len(mesh.vertices), edges, tris, quads)
+    return quads, loops, counts
+
+
+def topology(mesh, edges, tris):
+    return build_constraints(len(mesh.vertices), edges, tris, face_data(mesh)[0])
 
 
 def weights(obj, name, default):
@@ -101,34 +105,32 @@ class Body:
         self.original_edges = indices(mesh.edges, 'vertices', 2)
         self.counts = (len(mesh.vertices), len(mesh.edges), len(mesh.polygons), len(mesh.loops))
         initial = coords(obj)
-        self.mapping = None
-        use_seam = source.fluxsim.mode == 'CLOTH' and source.fluxsim.tearing
-        temporary = None
-        try:
-            if use_seam:
-                from .tear_mesh import split
-                from .tearing import Seam
-                temporary = bpy.data.meshes.new_from_object(obj, depsgraph=dg, preserve_all_data_layers=True)
-                mesh = temporary
-                self.mapping = split(mesh)
-                if len(self.mapping) > 250000:
-                    raise ValueError("撕裂副本超过 25 万点，请减少细分")
-            self.edges = indices(mesh.edges, 'vertices', 2) if use_seam else self.original_edges
-            self.triangles = indices(mesh.loop_triangles, 'vertices', 3)
-            start = initial[self.mapping] if use_seam else initial
-            self.solver = Solver(start, topology(mesh, self.edges, self.triangles))
-            if use_seam:
-                self.solver.seam = Seam(self.mapping, initial, self.original_edges)
-        finally:
-            if temporary is not None:
-                bpy.data.meshes.remove(temporary)
+        self.edges = self.original_edges
+        self.triangles = indices(mesh.loop_triangles, 'vertices', 3)
+        self.solver = Solver(initial, topology(mesh, self.edges, self.triangles))
+        s = source.fluxsim
+        self.scope = s.tear_scope if s.mode == 'CLOTH' else 'OFF'
+        if self.scope != 'OFF':
+            from .tear_mesh import split
+            from .tearing import Seam
+            temp = bpy.data.meshes.new_from_object(obj, depsgraph=dg, preserve_all_data_layers=True)
+            try:
+                auto = self.scope == 'ALL'
+                mapping = split(temp, all_internal=auto)
+                quads, loops, counts = face_data(temp)
+                self.display_topology = (indices(temp.edges, 'vertices', 2),
+                                         indices(temp.loop_triangles, 'vertices', 3), quads)
+                self.solver.seam = Seam(mapping, initial, loops, counts, auto)
+                self.solver.seam.bind(self.solver)
+            finally:
+                bpy.data.meshes.remove(temp)
         self.groups = None
         self.prepare(obj)
         self.preview = None
 
     def prepare(self, obj):
         s = self.source.fluxsim
-        if (s.mode == 'CLOTH' and s.tearing) != (self.mapping is not None):
+        if (s.tear_scope if s.mode == 'CLOTH' else 'OFF') != self.scope:
             raise ValueError("撕裂设置已变化，请重新开始预览")
         key = (s.pin_group, s.pin_strength, s.invert_pin, s.hardness_group)
         if key != self.groups:
@@ -136,8 +138,9 @@ class Body:
             if s.pin_group and s.invert_pin:
                 pin = 1. - pin
             hardness = weights(obj, s.hardness_group, .5)
-            if self.mapping is not None:
-                pin, hardness = pin[self.mapping], hardness[self.mapping]
+            if self.solver.seam:
+                origin = self.solver.seam.origin
+                pin, hardness = pin[origin], hardness[origin]
             self.solver.set_weights(pin * s.pin_strength, hardness)
             self.groups = key
         self.solver.configure(s)
@@ -152,12 +155,32 @@ class Body:
         else:
             solver.volume = None
 
+    @property
+    def display_size(self):
+        seam = self.solver.seam
+        return len(seam.mapping) if seam else len(self.solver.x)
+
+    def display_coords(self):
+        seam = self.solver.seam
+        return self.solver.x[seam.ids] if seam else self.solver.x
+
+    def update_fracture(self, reset):
+        seam = self.solver.seam
+        if not seam:
+            return
+        parents = seam.commit(reset)
+        if parents is not None:
+            self.edges, self.triangles, quads = (seam.ids[a] for a in self.display_topology)
+            constraints = build_constraints(len(parents), self.edges, self.triangles, quads)
+            self.solver.remesh(parents, constraints, self.source.fluxsim)
+
     def initialize_copy(self, obj):
-        if self.mapping is not None:
+        seam = self.solver.seam
+        if seam:
             from .tear_mesh import split
-            if not np.array_equal(split(obj.data), self.mapping):
+            if not np.array_equal(split(obj.data, all_internal=seam.automatic), seam.mapping):
                 raise ValueError("撕裂拓扑与求解网格不匹配")
-        write(obj.data, self.solver.x)
+        write(obj.data, self.display_coords())
 
     def attach(self, ctx):
         self.layer = ctx.view_layer
@@ -196,8 +219,8 @@ class Body:
         s = src.fluxsim
         self.prepare(obj)
         goal = coords(obj)
-        if self.mapping is not None:
-            goal = goal[self.mapping]
+        if self.solver.seam:
+            goal = goal[self.solver.seam.origin]
         if reset:
             self.solver.reset(goal)
             return None
@@ -213,7 +236,7 @@ class Body:
         if self.preview is not None:
             if not self.preview.get('_flux_preview') or self.preview.mode != 'OBJECT':
                 raise ValueError("预览副本状态已改变")
-            write(self.preview.data, self.solver.x)
+            write(self.preview.data, self.display_coords())
 
 
 def compute_device(backend):
@@ -255,8 +278,7 @@ class Simulation:
                     from .surface_contacts import SurfaceContacts
                 else:
                     from .native_contacts import SurfaceContacts
-                edges = [b.solver.seam.adjacency(b.edges) if b.solver.seam else b.edges
-                         for b in bodies]
+                edges = [b.edges for b in bodies]
                 self.contacts = SurfaceContacts([b.triangles for b in bodies], edges,
                                                 self.device.removeprefix('warp:'))
                 self.key = key
@@ -285,6 +307,7 @@ class Simulation:
                 for _ in stream:
                     pass
         for b in bodies:
+            b.update_fracture(reset)
             b.finish()
         elapsed = (time.perf_counter() - start) * 1000.
         self.ms = self.ms * .85 + elapsed * .15 if self.ms else elapsed
@@ -432,7 +455,7 @@ def bake(ctx, sources):
         dg = ctx.evaluated_depsgraph_get()
         bodies = [Body(src, dg) for src in sources]
         sim = Simulation()
-        if sum(len(b.solver.x) for b in bodies) * (hi-lo+1) > 16000000:
+        if sum(b.display_size for b in bodies) * (hi-lo+1) > 16000000:
             raise ValueError("形态键缓存过大，请缩短区间或减少顶点")
         for b in bodies:
             obj = clone(ctx, b.source, " · Flux 烘焙")
@@ -449,7 +472,7 @@ def bake(ctx, sources):
             for obj, b in zip(outputs,bodies):
                 key = obj.shape_key_add(name=f"Flux {f}", from_mix=False)
                 key.interpolation = 'KEY_LINEAR'
-                key.data.foreach_set('co', b.solver.x.ravel())
+                key.data.foreach_set('co', b.display_coords().ravel())
             wm.progress_update(f)
         for obj in outputs:
             animate(obj, lo, hi)
