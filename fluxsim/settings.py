@@ -153,6 +153,9 @@ class FLUXSIM_PG_Settings(bpy.types.PropertyGroup):
                               description="相对约束原长的允许伸长百分比，20% 表示超过原长的 1.2 倍才撕开")
     tear_delay: FloatProperty(name="超限持续时间 (秒)", default=0., min=0., max=5., soft_max=.1,
                               precision=4, description="连续超出上限多久后撕开，0 表示立即撕开")
+    strength_group: StringProperty(name="撕裂强度组", description="权重 0 保持最大拉伸率，1 使用指定倍率")
+    strength_scale: FloatProperty(name="满权重阈值倍率", default=.5, min=.01, soft_max=3., max=100.,
+                                 description="小于 1 制作弱缝，大于 1 加固；断开后保留原顶点的强度")
     follow_hz: FloatProperty(name="回弹频率 (Hz)", description="对变形后目标的回弹，0 表示仅由固定组牵引",
                              min=0., max=40., soft_max=12., default=0.)
     damping: FloatProperty(name="阻尼 (1/s)", description="速度衰减率，增大可减少振荡",

@@ -19,6 +19,8 @@ class Seam:
             raise ValueError("请检查可撕裂的内部边")
         self.broken = np.zeros(self.n, bool)
         self.exposure = np.zeros(self.n, np.float32)
+        self.strength = np.ones(self.n, np.float32)
+        self._strain = None
         self.axis = np.zeros((self.n, 3), np.float32)
         self.version = 0
         self.count = self.applied = 0
@@ -32,6 +34,16 @@ class Seam:
             centers = np.add.reduceat(initial[mapping[loops]], starts, axis=0) / counts[:,None]
             self.radial = np.empty((len(mapping), 3), np.float32)
             self.radial[loops] = np.repeat(centers, counts, axis=0) - initial[mapping[loops]]
+
+    def set_strength(self, weights):
+        """Scale permitted strain per original junction, never per split corner."""
+        factors = np.asarray(weights, dtype=np.float32)
+        if factors.shape != (self.n,) or not np.isfinite(factors).all() or np.any(factors <= 0.):
+            raise ValueError("撕裂强度需要为每个原始顶点提供一个有限正倍率")
+        # A changed limit starts a new exposure interval only at affected points.
+        self.exposure[factors != self.strength] = 0.
+        self.strength[:] = factors
+        self._strain = None
 
     def bind(self, solver):
         # Index the exact colored stretch constraints used by the active backend.
@@ -47,6 +59,7 @@ class Seam:
         self.src = vertices[order]
         self.dst = edges[rows[order], 1 - sides[order]]
         self.candidates, self.start = np.unique(self.src, return_index=True)
+        self._strain = None
 
     def sample(self, x, rest, free, s, h):
         if not len(self.src):
@@ -62,7 +75,13 @@ class Seam:
         tensile = np.maximum.reduceat(stretch, self.start)
         active = free[ids] & ~self.broken[ids]
         self.peak = max(0., float(np.max(tensile, where=active, initial=1.)) - 1.)
-        loaded = active & (tensile > np.float32(1. + .01 * s.max_strain))
+        if self._strain != s.max_strain:
+            # Scale engineering strain, not the rest length. Keep the former
+            # scalar threshold's single rounding to float32 at unit strength.
+            local = self.strength[ids].astype(np.float64)
+            self._limit = (1. + (.01 * s.max_strain) * local).astype(np.float32)
+            self._strain = s.max_strain
+        loaded = active & (tensile > self._limit)
         self.exposure[ids[~loaded]] = 0.
         self.exposure[ids[loaded]] += h
         failed = ids[loaded & (self.exposure[ids] + 1.e-7 >= s.tear_delay)]

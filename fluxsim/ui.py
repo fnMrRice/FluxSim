@@ -443,6 +443,10 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
                 if s.tear_scope != 'OFF':
                     box.prop(s, 'max_strain')
                     box.prop(s, 'tear_delay')
+                    box.prop_search(s, 'strength_group', obj, 'vertex_groups')
+                    if s.strength_group:
+                        box.prop(s, 'strength_scale')
+                        box.label(text=f"断裂阈值：{s.max_strain:g}% → {s.max_strain * s.strength_scale:g}%")
                     if s.tear_scope == 'MARKED' and not live.bodies:
                         box.label(text="编辑模式下选边，再标记可撕边")
             for k in ('follow_hz','damping','max_offset'):

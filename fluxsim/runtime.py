@@ -121,6 +121,7 @@ class Body:
                 self.display_topology = (indices(temp.edges, 'vertices', 2),
                                          indices(temp.loop_triangles, 'vertices', 3), quads)
                 self.solver.seam = Seam(mapping, initial, loops, counts, auto)
+                self.strength_key = None
                 self.solver.seam.bind(self.solver)
             finally:
                 bpy.data.meshes.remove(temp)
@@ -132,6 +133,12 @@ class Body:
         s = self.source.fluxsim
         if (s.tear_scope if s.mode == 'CLOTH' else 'OFF') != self.scope:
             raise ValueError("撕裂设置已变化，请重新开始预览")
+        if self.solver.seam:
+            strength_key = (s.strength_group, s.strength_scale)
+            if strength_key != self.strength_key:
+                factor = weights(obj, s.strength_group, 0.)
+                self.solver.seam.set_strength(1. + factor * (s.strength_scale - 1.))
+                self.strength_key = strength_key
         key = (s.pin_group, s.pin_strength, s.invert_pin, s.hardness_group)
         if key != self.groups:
             pin = weights(obj, s.pin_group, 0.)
