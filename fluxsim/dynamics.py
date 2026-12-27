@@ -162,11 +162,14 @@ class Simulation:
             # Replace the masked part of an existing PC2, not a second simulation.
             self.scene.frame_set(self.scene.frame_start)
             src = self.source.evaluated_get(context.evaluated_depsgraph_get())
-            self.rest = _coords(src.data), _coords(src.data, 'normal')
-            if len(self.rest[0]) != len(self.weight):
-                raise ValueError("参考帧顶点数不同，请检查拓扑")
-            seam = _CacheSeam(self.source.data, self.rest[0], self.weight, self.islands)
-            self.seam = seam if len(seam.band) else None
+            self.set_reference((_coords(src.data), _coords(src.data, 'normal')))
+
+    def set_reference(self, rest):
+        if rest is None or len(rest[0]) != len(self.weight):
+            raise ValueError("参考帧顶点数不同，请检查拓扑")
+        self.rest = rest
+        seam = _CacheSeam(self.source.data, rest[0], self.weight, self.islands)
+        self.seam = seam if len(seam.band) else None
 
     def positions(self, source, graph, frame):
         reset = self.last is None or frame <= self.last or frame-self.last > 4

@@ -1,6 +1,6 @@
 # FluxSim 2.4 · XPBD + FEM 软组织
 
-从磁盘安装 `releases/FluxSim-2.4.0.zip`（Blender 5.3，Windows x64）。**属性 → 物理 → 软组织** 位于原生物理按钮下方。只在主动开启实时或内存预览期间注册逐帧处理器。
+从磁盘安装 `releases/FluxSim-2.4.1.zip`（Blender 5.3，Windows x64）。**属性 → 物理 → 软组织** 位于原生物理按钮下方。只在主动开启实时或内存预览期间注册逐帧处理器。
 
 ### 缓存
 
@@ -8,7 +8,7 @@
 
 | 用途 | 操作 |
 | --- | --- |
-| 实时调参 | 勾选「启用实时解算」后从首帧播放。切换回缓存模式时停止实时预览。 |
+| 实时调参 | 勾选「启用实时解算」后从首帧播放。物理属性和侧栏保留所有参数。修改质量、材料、抓握半径或解算精度会在下一帧生效。改变选区、接触网格、探针类型或代理结构会重新初始化，建议从接触前播放。 |
 | 反复跳帧 | 关闭实时，取消「磁盘缓存」后点「烘焙」。可用「计算至帧」只算到当前帧。内存预览在保存、撤销或停止时释放。 |
 | 最终渲染 | 保存工程后勾选「磁盘缓存」再烘焙，或在内存回放中点「当前缓存转为烘焙」直接写出 PC2。 |
 
@@ -81,5 +81,5 @@
 ```powershell
 $blender = 'C:\path\to\blender.exe'
 python tools/package.py --blender $blender
-python tools/verify_release.py $blender releases/FluxSim-2.4.0.zip
+python tools/verify_release.py $blender releases/FluxSim-2.4.1.zip
 ```

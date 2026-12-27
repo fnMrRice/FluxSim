@@ -115,6 +115,14 @@ def test():
         assert (api.live_start() if realtime else api.memory_start()) == {'FINISHED'}
         scene.frame_set(2)
         assert obj.hide_get() and fluxsim.live.status()
+        if realtime:
+            s.mass, s.iterations = 2., 5
+            scene.frame_set(3)
+            patch = fluxsim.live._session.sim.solvers[0]
+            assert patch._args[4] == 5 and abs(patch._fields[0, 0]-2.) < 1.e-6
+            s.resolution = '9'
+            scene.frame_set(4)
+            assert fluxsim.live._session.sim.solvers[0]._n == 9
         # The viewport can focus the proxy or lose the active object entirely.
         for active in (fluxsim.live._session.preview, None):
             ctx.view_layer.objects.active = active

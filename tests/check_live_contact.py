@@ -174,6 +174,21 @@ def run():
     assert api.live_start() == {'FINISHED'}
     np.testing.assert_allclose(sample(obj, base, 22), pulled[21], atol=1.e-6)
     assert api.live_stop() == {'FINISHED'}
+    # Editing the formerly hidden controls should affect the next step,
+    # without resetting the current pull or losing its release key.
+    scene.frame_set(19)
+    assert api.live_start() == {'FINISHED'}
+    original = s.mass, s.mu, s.iterations, s.grasp_radius
+    s.mass, s.mu, s.iterations = 1.5, 2.*s.mu, s.iterations+1
+    s.grasp_radius *= 1.1
+    tuned = sample(obj, base, 20)
+    assert tuned[center, 2] > .005
+    assert np.max(abs(tuned-pulled[19])) > 1.e-6
+    for f in range(21, 33):
+        tail = sample(obj, base, f)
+    assert abs(tail[center, 2]) < .001
+    assert api.live_stop() == {'FINISHED'}
+    s.mass, s.mu, s.iterations, s.grasp_radius = original
     scene.frame_set(1)
     assert api.memory_start() == {'FINISHED'}
     np.testing.assert_allclose(sample(obj, base, 22), pulled[21], atol=1.e-6)

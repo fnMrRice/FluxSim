@@ -6,6 +6,7 @@ from bpy.app.handlers import persistent
 import numpy as np
 
 from . import tissue_cache
+from .controls import PROPERTIES
 from .dynamics import Simulation
 
 _session = None
@@ -112,13 +113,37 @@ class MemoryPreview(Preview):
 class LivePreview(Preview):
     mode = 'LIVE'
 
-    def sample(self, context):
+    # Grip, grasp and force fields are read directly on every step. In
+    # particular a grasp key must never reset its own material-point binding.
+    _geometry = ('group_name', 'depth', 'resolution', 'layers', 'hardness_group',
+                 'hardness', 'handle', 'radius', 'collider', 'collision_collection',
+                 'use_edge_collision', 'use_face_collision')
+    _tuning = ('time_scale', 'density', 'drag', 'mu', 'bulk', 'surface', 'foundation',
+               'gravity', 'inertia', 'substeps', 'iterations', 'margin', 'pressure')
+
+    def _settings(self):
+        s = self.source.fluxsim_skin
+        scene = self.scene
+        geometry = tuple(getattr(s, k) for k in self._geometry) + (scene.unit_settings.scale_length,)
+        tuning = tuple(getattr(s, k) for k in self._tuning)
+        tuning += tuple(getattr(s, k) for k in PROPERTIES
+                        if k != 'grasp' and not k.startswith('field_') and k not in self._geometry)
+        return geometry, tuning + (tuple(scene.gravity), scene.use_gravity,
+                                   scene.render.fps, scene.render.fps_base)
+
+    def _simulation(self):
         obj = self.source
         weight = tissue_cache.weights(obj, obj.fluxsim_skin.group_name)
         islands = list(tissue_cache.patches(obj.data, weight))
         if not islands:
             raise ValueError("请先设置软组织区域")
-        self.sim = Simulation(context, obj, weight, islands)
+        return Simulation(self, obj, weight, islands)
+
+    def sample(self, context):
+        self.view_layer = self.layer
+        self.settings = self._settings()
+        self.sim = self._simulation()
+        obj = self.source
         # A grasp binds in an earlier contact frame. Reconstruct that state if
         # the user starts preview while the fingers are already pulling away.
         warm = self.sim.colliders and obj.fluxsim_skin.grasp > 0.
@@ -135,6 +160,21 @@ class LivePreview(Preview):
                 self.scene.frame_set(original[0], subframe=original[1])
 
     def positions(self, source, graph, frame):
+        settings = self._settings()
+        if settings != self.settings:
+            old = self.sim
+            if settings[0] == self.settings[0]:
+                sim = Simulation(self, self.source, old.weight, old.islands)
+                sim.rest, sim.seam, sim.last = old.rest, old.seam, old.last
+                if old.last is not None:
+                    sim.solvers = old.solvers
+                    for patch, ids in zip(sim.solvers, sim.islands):
+                        patch.retune(dict(sim.cfg, weights=sim.fields[ids]), **sim.params)
+            else:
+                sim = self._simulation()
+                if sim.reference:
+                    sim.set_reference(old.rest)
+            self.sim, self.settings = sim, settings
         xyz = self.sim.positions(source, graph, frame)
         self.contacts = self.sim.contacts
         return xyz

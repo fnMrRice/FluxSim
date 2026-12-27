@@ -369,12 +369,11 @@ class LivePatch:
         ids, weights, normals, rigidity = _region(len(points), weights, normals, rigidity)
         local, centers, axes = _frames(points[None], ids, normals)
         rest, tets, fixed, pixel, step, scale = _patch(local, depth, n, layers, rigidity)
-        shear, volume = _material(tets, layers, mu, bulk, surface, foundation, scale)
-        self._args = (len(rest), len(tets), 2, substeps, iterations, 1./fps, density,
-                      drag, rest, tets, shear, volume, fixed)
+        self._tets, self._fixed, self._scale = tets, fixed, scale
         self._ids, self._weights, self._pixel = ids, weights.copy(), pixel
         self._n, self._rest, self._depth = n, rest, depth
-        self._fps, self._inertia, self._gravity = fps, inertia, gravity.copy()
+        self._configure(controls, fps, mu, bulk, drag, gravity, substeps, iterations,
+                        density, layers, inertia, surface, foundation)
         self._local, self._center, self._movement = local, centers[0], None
         self._minimum = 1.e-6*np.sum(local[:, 1]**2)
         self._accel = np.tile(axes[0] @ gravity, (2, 1))
@@ -389,13 +388,9 @@ class LivePatch:
         self._grab = np.zeros((len(rest), 4))
         self._axes = axes[0]
         self._initial_axes, self._initial_center = axes[0], centers[0]
-        self._controls = controls
         self.steps = substeps
         self.error_mm = 0.
         if controls is not None:
-            self._options = np.ascontiguousarray(_array(controls['options'], (24,), "解算参数"))
-            samples = _array(controls['weights'], (len(points), 3), "控制权重")
-            self._fields = _grid_controls(n, pixel, samples[ids], len(rest))
             self._plastic = np.zeros((n*n, 6))
         self.contacts = 0
         self._anchor = None
@@ -406,6 +401,28 @@ class LivePatch:
         else:
             # Pure gravity playback never needs surface-to-probe interpolation.
             self._pending_probes = (np.flatnonzero(fixed[:n*n] == 0), step)
+
+    def _configure(self, controls, fps, mu, bulk, drag, gravity, substeps, iterations,
+                   density, layers, inertia, surface, foundation):
+        tets = self._tets
+        shear, volume = _material(tets, layers, mu, bulk, surface, foundation, self._scale)
+        self._args = (len(self._rest), len(tets), 2, substeps, iterations, 1./fps, density,
+                      drag, self._rest, tets, shear, volume, self._fixed)
+        self._fps, self._inertia, self._gravity = fps, inertia, gravity.copy()
+        self._controls = controls
+        if controls is not None:
+            self._options = np.ascontiguousarray(_array(controls['options'], (24,), "解算参数"))
+            samples = _array(controls['weights'], (len(self._weights), 3), "控制权重")
+            self._fields = _grid_controls(self._n, self._pixel, samples[self._ids], len(self._rest))
+
+    def retune(self, controls, **params):
+        """Refresh coefficients without losing velocity, anchors or grasp history."""
+        _settings(**params)
+        del params['resolution'], params['depth']
+        self._configure(controls, **params)
+        if self._bound is not None:
+            corners, bary, pos, mask, initial, offset, _, _ = self._bound
+            self._bound = (corners, bary, pos, mask, initial, offset, *self._grasp_profile(initial))
 
     @staticmethod
     def _handle(handle, center, axes):
@@ -453,6 +470,15 @@ class LivePatch:
     def _sample_surface(self, local):
         return np.einsum('ik,ikj->ij', self._interp, local[self._sample])
 
+    def _grasp_profile(self, samples):
+        radius = self._controls['grasp_radius']
+        d = self._rest[self._nodes, None, :2]-samples[None, :, :2]
+        w = np.exp(-.5*np.einsum('ijk,ijk->ij', d, d)/radius**2)
+        falloff = w.max(axis=1)
+        w /= np.maximum(w.sum(axis=1, keepdims=True), 1.e-15)
+        area = self._area*(len(self._node)//len(self._nodes))
+        return w, area*self._controls['grasp_stiffness']*falloff
+
     def _track(self, mesh, base, active, trace, grasp):
         # Re-evaluate the SAME material points on deforming colliders. Object
         # origins do not move for PC2 animation. Compare in the patch frame.
@@ -473,16 +499,11 @@ class LivePatch:
         if self._bound is None and len(nodes):
             # Only compressed samples may bind. Distribute their motion across
             # nearby surface nodes rather than pulling one vertex into a spike.
-            radius = self._controls['grasp_radius']
             pos = np.einsum('ij,ijk->ik', bary, mesh[corners])
             free = self._nodes
-            d = self._rest[free, None, :2]-base[None, active, :2]
-            w = np.exp(-.5*np.einsum('ijk,ijk->ij', d, d)/radius**2)
-            falloff = w.max(axis=1)
-            w /= np.maximum(w.sum(axis=1, keepdims=True), 1.e-15)
-            area = self._area*(len(self._node)//len(free))
-            k = area*self._controls['grasp_stiffness']*falloff
-            self._bound = corners, bary, pos, active.copy(), base[active], self._state[0, free].copy(), w, k
+            initial = base[active]
+            w, k = self._grasp_profile(initial)
+            self._bound = corners, bary, pos, active.copy(), initial, self._state[0, free].copy(), w, k
         if self._bound is not None:
             corners, bary, pos, mask, initial, offset, w, k = self._bound
             now = np.einsum('ij,ijk->ik', bary, mesh[corners])
