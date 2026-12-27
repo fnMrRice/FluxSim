@@ -104,8 +104,8 @@ class Buffer:
         self.gpu = gpu
         self.shape = (int(shape),) if np.isscalar(shape) else tuple(shape)
         self.dtype = np.dtype(dtype)
-        if self.dtype not in (np.dtype(np.int32),np.dtype(np.float32),np.dtype(np.uint32)):
-            raise TypeError('Expected 32-bit kernel buffer')
+        if self.dtype not in (np.dtype(np.int32),np.dtype(np.float32),np.dtype(np.uint32), np.dtype(np.uint64)):
+            raise TypeError('Unexpected kernel buffer format')
         self.size = int(np.prod(self.shape)) * self.dtype.itemsize
         if gpu:
             self.ptr = P()

@@ -51,7 +51,7 @@ class SurfaceContacts:
         self._mask = buckets - 1
         self._grid = (rt.empty(buckets + 1, np.int32), rt.empty(n, np.int32),
                       rt.empty((n, 4), np.int32), rt.empty(7, np.int32))
-        self._delta = rt.empty((n, 3))
+        self._delta = rt.empty((n, 3), np.uint64)
         self._count = rt.empty(n, np.int32)
         self._sizes = sizes
 

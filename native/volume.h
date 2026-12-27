@@ -49,7 +49,7 @@ KERNEL fem_init(int n, const V* goal, const int* ids, const FemMat* rest,
 KERNEL fem_assemble(int n, const V* x, const int* ids, const V* data,
                     const float* mass, const FemMat* ref, const FemMat* invT,
                     float shear_compliance, float bulk_compliance,
-                    float* lam, V* delta) {
+                    float* lam, Acc* delta) {
     LOOP(t, n) {
         const int* e = ids + 4*t;
         const int i0 = e[0], i1 = e[1], i2 = e[2], i3 = e[3];
@@ -127,9 +127,9 @@ KERNEL fem_assemble(int n, const V* x, const int* ids, const V* data,
     }
 }
 
-KERNEL fem_apply(int n, V* x, V* delta) {
+KERNEL fem_apply(int n, V* x, Acc* delta) {
     LOOP(v, n) {
-        x[v] = x[v] + delta[v];
-        delta[v] = V{0,0,0};
+        x[v] = x[v] + value(delta[v]);
+        delta[v] = Acc{0,0,0};
     }
 }

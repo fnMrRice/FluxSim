@@ -47,7 +47,7 @@ class FEM:
         self._lam = rt.empty((m, 2))
         self._x = rt.empty((n, 3))
         self._goal = rt.empty((n, 3))
-        self._delta = rt.empty((n, 3))
+        self._delta = rt.empty((n, 3), np.uint64)
         self._out = np.empty((n, 3), dtype=np.float32)
 
     def project(self, x, goal, h, young, poisson, density, iterations):

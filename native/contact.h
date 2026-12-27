@@ -73,7 +73,7 @@ struct CtState {
     V *x, *old;
     float *inv, *params;
     int *owner, *starts, *neighbors;
-    V *delta;
+    Acc *delta;
     int *count;
 };
 
@@ -151,7 +151,7 @@ FN void ct_check(const CtState& s, int i, int a, int b, int c, V lower, V upper)
 
 KERNEL ct_query(int n, int nv, V* x, V* old, float* inv, float* params, int* faces,
                 int* owner, int* starts, int* neighbors, float spacing, float max_radius,
-                int mask, int* heads, int* next, int* cells, int* active, V* delta, int* count) {
+                int mask, int* heads, int* next, int* cells, int* active, Acc* delta, int* count) {
     CtState s = {x,old,inv,params,owner,starts,neighbors,delta,count};
     LOOP(f,n) {
         int a = faces[3*f], b = faces[3*f+1], c = faces[3*f+2];
@@ -197,8 +197,8 @@ KERNEL ct_query(int n, int nv, V* x, V* old, float* inv, float* params, int* fac
     }
 }
 
-KERNEL ct_apply(int n, V* x, V* delta, int* count) {
+KERNEL ct_apply(int n, V* x, Acc* delta, int* count) {
     LOOP(i,n) {
-        if (count[i] > 0) x[i] = x[i] + delta[i]/float(count[i]);
+        if (count[i] > 0) x[i] = x[i] + value(delta[i])/float(count[i]);
     }
 }
