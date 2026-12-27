@@ -58,7 +58,7 @@ def _controlled_kernel():
     fn = _DLL.tissue_xpbd_controls_step
     if fn.argtypes is None:
         real = base.argtypes[-1]
-        fn.argtypes = [*base.argtypes, ct.c_int, ct.c_int, real, real, real]
+        fn.argtypes = [*base.argtypes, ct.c_int, ct.c_int, real, real, real, real, real]
         fn.restype = ct.c_int
     return fn
 
@@ -299,7 +299,7 @@ def solve_patch(points, weights, normals, *, fps, mu, bulk, drag, depth, gravity
     return delta, stats
 
 
-def _hits(queries, lower, upper, collider, triangles, center, axes):
+def _hits(queries, lower, upper, collider, triangles, center, axes, trace=None):
     """Lowest local Z per ray. No winding, watertightness or inside test required."""
     result = np.full(len(queries), np.inf)
     if collider is None and triangles is None:
@@ -322,8 +322,10 @@ def _hits(queries, lower, upper, collider, triangles, center, axes):
     x, y = queries[:, 0, None], queries[:, 1, None]
     batch = max(1, 65536//len(queries))
     for start in range(0, len(tri), 8192):
-        faces = local[tri[start:start+8192]]
-        faces = faces[((faces.max(axis=1) >= lo) & (faces.min(axis=1) <= hi)).all(axis=1)]
+        index = tri[start:start+8192]
+        faces = local[index]
+        mask = ((faces.max(axis=1) >= lo) & (faces.min(axis=1) <= hi)).all(axis=1)
+        faces, index = faces[mask], index[mask]
         for j in range(0, len(faces), batch):
             a, b, c = faces[j:j+batch].transpose(1, 0, 2)
             bx, by, bz = (b-a).T
@@ -336,7 +338,15 @@ def _hits(queries, lower, upper, collider, triangles, center, axes):
             z = a[:, 2]+u*bz+v*cz
             hit = ok & (u >= -1.e-8) & (v >= -1.e-8) & (u+v <= 1.00000001)
             hit &= (z >= lower[:, None]) & (z <= upper[:, None])
-            result = np.minimum(result, np.min(z, axis=1, where=hit, initial=np.inf))
+            nearest = np.min(z, axis=1, where=hit, initial=np.inf)
+            if trace is not None:
+                rows = np.flatnonzero(nearest < result)
+                if len(rows):
+                    cols = np.argmin(np.where(hit[rows], z[rows], np.inf), axis=1)
+                    trace[0][rows] = index[j+cols]
+                    a1, a2 = u[rows, cols], v[rows, cols]
+                    trace[1][rows] = np.column_stack((1.-a1-a2, a1, a2))
+            np.minimum(result, nearest, out=result)
     return result
 
 
@@ -373,6 +383,10 @@ class LivePatch:
         self._out = np.empty_like(self._targets)
         self._state = np.zeros_like(self._targets)
         self.stats = np.ones((2, 3))
+        self.grasped = False
+        self._bound = self._previous_surface = None
+        self._motion = np.zeros_like(rest)
+        self._grab = np.zeros((len(rest), 4))
         self._axes = axes[0]
         self._initial_axes, self._initial_center = axes[0], centers[0]
         self._controls = controls
@@ -439,9 +453,55 @@ class LivePatch:
     def _sample_surface(self, local):
         return np.einsum('ik,ikj->ij', self._interp, local[self._sample])
 
-    def _contact(self, local, center, axes, collider, triangles, margin, pressure):
+    def _track(self, mesh, base, active, trace, grasp):
+        # Re-evaluate the SAME material points on deforming colliders. Object
+        # origins do not move for PC2 animation. Compare in the patch frame.
+        previous = self._previous_surface
+        if previous is None or previous[0].shape != mesh.shape:
+            previous = self._bound = None
+        nodes = self._node[active]
+        corners, bary = (a[active] for a in trace)
+        if previous is not None and len(nodes) and self._options[17]:
+            travel = np.einsum('ij,ijk->ik', bary, mesh[corners]-previous[0][corners])
+            travel -= base[active]-previous[1][active]
+            np.add.at(self._motion, nodes, travel)
+            self._motion /= np.maximum(1, np.bincount(nodes, minlength=len(self._motion)))[:, None]
+        self._previous_surface = mesh, base
+        if not grasp:
+            self._bound = None
+            return
+        if self._bound is None and len(nodes):
+            # Only compressed samples may bind. Distribute their motion across
+            # nearby surface nodes rather than pulling one vertex into a spike.
+            radius = self._controls['grasp_radius']
+            pos = np.einsum('ij,ijk->ik', bary, mesh[corners])
+            free = self._nodes
+            d = self._rest[free, None, :2]-base[None, active, :2]
+            w = np.exp(-.5*np.einsum('ijk,ijk->ij', d, d)/radius**2)
+            falloff = w.max(axis=1)
+            w /= np.maximum(w.sum(axis=1, keepdims=True), 1.e-15)
+            area = self._area*(len(self._node)//len(free))
+            k = area*self._controls['grasp_stiffness']*falloff
+            self._bound = corners, bary, pos, active.copy(), base[active], self._state[0, free].copy(), w, k
+        if self._bound is not None:
+            corners, bary, pos, mask, initial, offset, w, k = self._bound
+            now = np.einsum('ij,ijk->ik', bary, mesh[corners])
+            travel = (now-pos) - (base[mask]-initial)
+            # A discontinuous mesh jump is a new contact, not an elastic pull.
+            if np.linalg.norm(travel, axis=1).max() > 2.*self._depth:
+                self._bound = None
+                return
+            self._grab[self._nodes, :3] = offset + w @ travel
+            self._grab[self._nodes, 3] = grasp*k
+            self.grasped = True
+
+    def _contact(self, local, center, axes, collider, triangles, margin, pressure, grasp):
         self._stiffness.fill(0.)
+        self._motion.fill(0.)
+        self._grab.fill(0.)
+        self.grasped = False
         if pressure == 0. or (collider is None and triangles is None):
+            self._bound = self._previous_surface = None
             return 0
         if self._pending_probes is not None:
             self._probes(*self._pending_probes)
@@ -451,8 +511,15 @@ class LivePatch:
         probes = base + self._state[0, self._node]
         lower = base[:, 2]-np.clip(self._depth*1.2, .025, .12)
         upper = probes[:, 2]+margin
-        hit = _hits(probes, lower, upper, collider, triangles, center, axes)
+        trace = None
+        if self._controls is not None and (self._options[17] or grasp):
+            trace = np.empty(probes.shape, dtype=np.intp), np.empty_like(probes)
+        hit = _hits(probes, lower, upper, collider, triangles, center, axes, trace)
         active = self._covered & (hit < upper)
+        if trace is not None:
+            self._track((np.asarray(collider)-center) @ axes.T, base, active, trace, grasp)
+        else:
+            self._previous_surface = self._bound = None
         # Bound compression relative to undeformed thickness, not last frame.
         target = np.maximum(hit-margin-base[:, 2], -.4*self._depth)
         nodes = self._nodes
@@ -493,7 +560,8 @@ class LivePatch:
             plastic = self._plastic.copy() if auto else self._plastic
             status = fn(*self._args[:3], steps, *self._args[4:], self._accel,
                         self._targets, self._stiffness, self._out, self.stats,
-                        state, int(contact), self._n, self._options, self._fields, plastic)
+                        state, int(contact), self._n, self._options, self._fields, plastic,
+                        self._motion, self._grab)
             if status < 0:
                 return status
             self.steps = steps
@@ -520,7 +588,7 @@ class LivePatch:
         return np.column_stack((rotation.T, b-a @ rotation))
 
     def step(self, points, collider=None, triangles=None, *, margin=.002, pressure=3000000.,
-             handle=None, grip=0., force=None, time=0.):
+             handle=None, grip=0., force=None, time=0., grasp=0.):
         """Advance one sample and return only the world-space displacement."""
         if not (0. <= margin <= .5 and 0. <= pressure <= 1.e10):
             raise ValueError("请检查碰撞间距与接触刚度")
@@ -548,7 +616,7 @@ class LivePatch:
             contacts = 0
         else:
             contacts = self._contact(current @ axes.T, center, axes, collider, triangles,
-                                     margin, pressure)
+                                     margin, pressure, grasp)
         if self._controls is not None:
             self._external(force, center, axes, time)
             status = self._controlled_step(contact, contacts)

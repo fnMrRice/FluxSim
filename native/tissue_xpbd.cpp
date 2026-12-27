@@ -28,17 +28,33 @@ struct Mat {
 };
 
 // Unilateral local-space ceiling: u.z <= plane. Store the XPBD multiplier
-// multiplied by inverse mass, in metres. Pulling the ceiling away must never
-// tow a node or inhibit tangential slip.
+// multiplied by inverse mass, in metres. The friction cone only exists while
+// the normal reaction is compressive; pulling away requires an explicit grip.
 struct Contact {
     int node;
     double plane, weight, correction;
+    double stick, slide, target_x, target_y;
+    double friction_x=0., friction_y=0.;
+
     void project(Vec* u) {
         // Remove the previous normal impulse before computing the new clamped
         // multiplier. weight = w / (w + 1/(k h^2)), where w = inverse mass.
         const double free_z = u[node].z - correction;
         correction = std::min(0., (plane - free_z)*weight);
         u[node].z = free_z + correction;
+        if (stick==0.) return;
+
+        // Replace, rather than add, the accumulated tangential reaction on
+        // each sweep. Its units match correction, so the scalar inverse mass
+        // cancels in |lambda_t| <= mu * |lambda_n|.
+        const double free_x=u[node].x-friction_x, free_y=u[node].y-friction_y;
+        const double dx=target_x-free_x, dy=target_y-free_y;
+        const double length=std::hypot(dx,dy);
+        const double scale=length > -stick*correction ? -slide*correction/length : 1.;
+        friction_x=dx*scale;
+        friction_y=dy*scale;
+        u[node].x=free_x+friction_x;
+        u[node].y=free_y+friction_y;
     }
 };
 
@@ -46,7 +62,8 @@ struct Contact {
 // controls are dimensionless and scaled to the current patch's shear modulus.
 enum Option {
     GoalSpring, GoalFriction, Edges, Pull, Push, Damping, Plastic, Bend, Length,
-    Quads, Shear, Self, BallType, BallSize, BallStiff, BallDamp, Choke
+    Quads, Shear, Self, BallType, BallSize, BallStiff, BallDamp, Choke,
+    StaticFriction, SlidingFriction
 };
 
 struct Controls {
@@ -54,13 +71,15 @@ struct Controls {
     const double* opt;
     const double* fields; // [node,6]: mass, goal, spring, extra acceleration.xyz
     double* plastic;      // [surface node,6]: rest-length change for each link
+    const double* motion; // [node,3]: patch-local collider travel over the frame
+    const double* grip;   // [node,4]: displacement target xyz and stiffness (N/m)
 
-    bool valid(int n) const {
-        if (!opt || !fields || !plastic || width<3 || width>64 ||
+    bool valid(int n, bool unilateral) const {
+        if (!opt || !fields || !plastic || !motion || !grip || width<3 || width>64 ||
             n<2*width*width || n%(width*width)) return false;
         const double max_value[] = {1,50,1,1,1,50,100,10,200,1,1,1,4,
-                                    std::numeric_limits<double>::max(),100,1,100};
-        for (int i=0; i<=Choke; ++i)
+                                    std::numeric_limits<double>::max(),100,1,100,5,5};
+        for (int i=0; i<=SlidingFriction; ++i)
             if (!(opt[i]>=0. && opt[i]<=max_value[i])) return false;
         if ((opt[Edges] && opt[Length]<1.) || opt[BallType]!=std::floor(opt[BallType]))
             return false;
@@ -68,6 +87,9 @@ struct Controls {
             const double* p=fields+6*size_t(i);
             if (!(p[0]>0. && std::isfinite(p[0]) && p[1]>=0. && p[1]<=1. &&
                   p[2]>=0. && p[2]<=1. && read(p+3).valid())) return false;
+            const double* g=grip+4*size_t(i);
+            if (!read(motion+3*size_t(i)).valid() || !read(g).valid() ||
+                !std::isfinite(g[3]) || g[3]<0. || (!unilateral && g[3]>0.)) return false;
         }
         for (int i=0; i<6*width*width; ++i)
             if (!std::isfinite(plastic[i])) return false;
@@ -292,7 +314,9 @@ static int solve(
         !fixed || !accel || !targets || !stiffness || !out || !stats) return -1;
     const size_t count = size_t(n)*frames;
     if (count > std::numeric_limits<size_t>::max()/(3*sizeof(double))) return -1;
-    if (ctrl && !ctrl->valid(n)) return -8;
+    if (ctrl && !ctrl->valid(n,unilateral)) return -8;
+    const double stick=ctrl ? ctrl->opt[StaticFriction] : 0.;
+    const double slide=ctrl ? std::min(stick,ctrl->opt[SlidingFriction]) : 0.;
     const double h = dt/substeps, hh = h*h, decay = std::exp(-drag*h);
     if (!(hh > 0.) || !std::isfinite(hh)) return -1;
     for (int i=0; i<frames; ++i)
@@ -396,6 +420,16 @@ static int solve(
                         effective*=diag;
                         pred=(pred+prev[i]*(h*c))*(1./diag);
                     }
+                    // An explicit grasp is bilateral even when there is no
+                    // longer normal pressure. Eliminate its spring implicitly
+                    // before the separate unilateral contact projection.
+                    const double* grip=ctrl->grip+4*size_t(i);
+                    if (grip[3]>0.) {
+                        const double kg=hh*grip[3];
+                        pred=(pred*effective + read(grip)*kg)*(1./(effective+kg));
+                        effective+=kg;
+                        if (!pred.valid()) return f+1;
+                    }
                 }
                 const double m=effective+ka+kb;
                 if (!(m > 0.) || !std::isfinite(m)) return f+1;
@@ -405,7 +439,9 @@ static int solve(
                     inv_mass[i] = 1./effective;
                     const double plane = (ga.z*ka + gb.z*kb)/(ka+kb);
                     if (!std::isfinite(plane)) return f+1;
-                    contacts.push_back({i,plane,(ka+kb)/m,0.});
+                    const Vec travel=stick>0. ? read(ctrl->motion+3*size_t(i))*(1./substeps) : Vec{};
+                    contacts.push_back({i,plane,(ka+kb)/m,0.,stick,slide,
+                                        prev[i].x+travel.x,prev[i].y+travel.y});
                     contacts.back().project(u.data());
                 } else {
                     // Eliminate the bilateral linear XPBD target exactly:
@@ -514,18 +550,19 @@ extern "C" TISSUE_API int tissue_xpbd_contact_step(
 }
 
 // A single controlled step. options[24], fields[n,6], plastic[width*width,6].
-// The final two stateful buffers (state and plastic) are written on success only.
+// motion[n,3] and grip[n,4] are inputs. State and plastic commit on success only.
 extern "C" TISSUE_API int tissue_xpbd_controls_step(
     int n, int nt, int frames, int substeps, int iterations,
     double dt, double density, double drag,
     const double* rest, const int* tets, const double* mu, const double* bulk,
     const int* fixed, const double* accel, const double* targets,
     const double* stiffness, double* out, double* stats, double* state,
-    int unilateral, int width, const double* options, const double* fields, double* plastic) noexcept {
+    int unilateral, int width, const double* options, const double* fields, double* plastic,
+    const double* motion, const double* grip) noexcept {
     if (frames!=2 || !state || state==out || state==stats ||
         plastic==state || plastic==out || plastic==stats ||
         (unilateral!=0 && unilateral!=1)) return -1;
-    const Controls controls{width,options,fields,plastic};
+    const Controls controls{width,options,fields,plastic,motion,grip};
     return solve(n, nt, frames, substeps, iterations, dt, density, drag,
                  rest, tets, mu, bulk, fixed, accel, targets, stiffness, out, stats, state,
                  unilateral!=0,&controls);

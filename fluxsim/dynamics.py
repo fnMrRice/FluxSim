@@ -64,6 +64,7 @@ def _controls(obj, s, read):
                 s.damping, s.plastic, s.bend, s.spring_length, s.use_stiff_quads,
                 s.shear, s.use_self_collision, kind, s.ball_size, s.ball_stiff,
                 s.ball_damp, s.choke)
+    opt[17:19] = s.static_friction, s.sliding_friction
     fields = np.ones((len(obj.data.vertices), 3))
     fields[:, 0] = s.mass
     if s.vertex_group_mass:
@@ -77,6 +78,7 @@ def _controls(obj, s, read):
     if s.use_edges and s.vertex_group_spring:
         fields[:, 2] = read(obj, s.vertex_group_spring)
     return dict(options=opt, edge_hits=s.use_edge_collision, face_hits=s.use_face_collision,
+                grasp_radius=s.grasp_radius, grasp_stiffness=s.grasp_stiffness,
                 auto=s.use_auto_step, minimum=s.step_min, maximum=s.step_max,
                 tolerance=s.error_threshold, fuzzy=s.fuzzy), fields
 
@@ -104,7 +106,7 @@ class Simulation:
         if self.reference and not self.colliders:
             raise ValueError("已有网格缓存，请指定接触网格以重算局部区域")
         self.rest = self.last = None
-        self.contacts = self.peak_contacts = 0
+        self.contacts = self.peak_contacts = self.grasps = 0
         self.drift = self.max_error = 0.
         self.max_steps = 0
         self.diagnose, self.matrix = s.use_diagnose, s.use_estimate_matrix
@@ -153,6 +155,7 @@ class Simulation:
                 for i in range(self.last+1, frame+1):
                     delta = solver.step(points, collider, triangles, margin=self.margin,
                                         pressure=self.pressure, handle=handle, grip=grip,
+                                        grasp=source.fluxsim_skin.grasp if self.colliders else 0.,
                                         force=force, time=i/self.params['fps'])
                     self.drift = max(self.drift, abs(solver.stats[-1, 2]-1.))
                     self.max_steps = max(self.max_steps, solver.steps)
@@ -162,6 +165,7 @@ class Simulation:
         if not np.isfinite(xyz).all():
             raise ValueError("形变出现无效坐标")
         self.contacts = contacts
+        self.grasps = sum(p.grasped for p in self.solvers)
         self.peak_contacts = max(contacts, self.peak_contacts)
         self.last = frame
         return xyz

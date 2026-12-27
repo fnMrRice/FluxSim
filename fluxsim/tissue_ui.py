@@ -266,6 +266,16 @@ def draw_tissue(layout, context, obj):
         if s.collider or s.collision_collection:
             body.prop(s, 'margin')
             body.prop(s, 'pressure')
+            body.prop(s, 'static_friction')
+            row = body.row()
+            row.active = s.static_friction > 0.
+            row.prop(s, 'sliding_friction')
+            body.separator()
+            grab = body.row()
+            grab.use_property_decorate = True
+            grab.prop(s, 'grasp', slider=True)
+            body.prop(s, 'grasp_radius')
+            body.prop(s, 'grasp_stiffness')
     body = section(layout, "material", "材料与分层")
     if body:
         body.prop(s, 'density')

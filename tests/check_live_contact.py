@@ -102,6 +102,44 @@ def run():
             np.testing.assert_allclose(coordinates(evaluated), base+motion[frame-1], atol=1.e-6)
         assert api.fem_unlink() == {'FINISHED'}
 
+    # Slide the probe while pressing, then lift it. Friction alone must not tow
+    # the surface after separation; explicit grasp holds until its release key.
+    for f, x in ((9, 0.), (13, .008), (32, .008)):
+        s.collider.location.x = x
+        s.collider.keyframe_insert(data_path='location', index=0, frame=f)
+
+    def trajectory():
+        scene.frame_set(1)
+        assert api.live_start() == {'FINISHED'}
+        result = np.stack([sample(obj, base, f) for f in range(1, 33)])
+        assert api.live_stop() == {'FINISHED'}
+        return result
+
+    s.static_friction = 0.
+    smooth = trajectory()
+    s.static_friction = .9
+    rough = trajectory()
+    shift = (rough[12, center, 0]-smooth[12, center, 0])
+    assert shift > 1.e-5 and abs(rough[21, center, 2]) < .001, shift
+    for f, value in ((9, 0.), (10, 1.), (23, 0.)):
+        s.grasp = value
+        s.keyframe_insert(data_path='grasp', frame=f)
+    bag = obj.animation_data.action.layers[0].strips[0].channelbag(obj.animation_data.action_slot)
+    for key in bag.fcurves[0].keyframe_points:
+        key.interpolation = 'CONSTANT'
+    pulled = trajectory()
+    lift = pulled[21, center, 2]
+    assert lift > .005 and abs(pulled[-1, center, 2]) < lift*.2, lift
+    scene.frame_set(22)
+    assert api.live_start() == {'FINISHED'}
+    np.testing.assert_allclose(sample(obj, base, 22), pulled[21], atol=1.e-6)
+    assert api.live_stop() == {'FINISHED'}
+    scene.frame_set(1)
+    assert api.memory_start() == {'FINISHED'}
+    np.testing.assert_allclose(sample(obj, base, 22), pulled[21], atol=1.e-6)
+    assert api.live_stop() == {'FINISHED'}
+    print(f'GRASP_OK tangential={shift:.6f} lift={lift:.6f} release={pulled[-1, center, 2]:.6f}')
+
     # Leave the second preview running so unregister must perform the cleanup.
     ctx.view_layer.objects.active = obj
     obj.select_set(True)

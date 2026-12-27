@@ -24,7 +24,15 @@ PROPERTIES = {
     "collision_collection": PointerProperty(
         name="碰撞集合", type=bpy.types.Collection, options=set(),
         description="使用集合中的网格作为接触表面"),
-    "friction": number("摩擦", 0., high=50., description="介质对运动的阻力"),
+    "friction": number("介质阻力", 0., high=50., description="环境对运动的阻力，与接触摩擦分开计算"),
+    "static_friction": number("静摩擦系数", .7, high=5.,
+                              description="切向反力在法向压力的这一倍以内时，接触点尽量随表面移动"),
+    "sliding_friction": number("滑动摩擦系数", .45, high=5.,
+                               description="开始打滑后的摩擦系数，实际值至多为静摩擦系数"),
+    "grasp": FloatProperty(name="抓握", default=0., min=0., max=1., subtype='FACTOR',
+                           description="接触时由 0 调高并打关键帧以抓住表面；回到 0 松开"),
+    "grasp_radius": number("抓握半径 (m)", .018, .001, .25, precision=4),
+    "grasp_stiffness": number("抓握刚度 (N/m³)", 4000000., high=1.e8),
     "mass": number("质量倍率", 1., .01, 100., "相对 FEM 材料密度的质量倍率", soft_max=5.),
     "vertex_group_mass": StringProperty(name="质量顶点组", options=set()),
 

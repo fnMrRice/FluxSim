@@ -110,10 +110,18 @@ class LivePreview(Preview):
         if not islands:
             raise ValueError("请先设置软组织区域")
         self.sim = Simulation(context, obj, weight, islands)
-        if self.sim.reference:
+        # A grasp binds in an earlier contact frame. Reconstruct that state if
+        # the user starts preview while the fingers are already pulling away.
+        warm = self.sim.colliders and obj.fluxsim_skin.grasp > 0.
+        if self.sim.reference or warm:
             original = self.scene.frame_current, self.scene.frame_subframe
             try:
                 self.sim.capture_reference(context)
+                if warm:
+                    for f in range(max(self.scene.frame_start, original[0]-120), original[0]):
+                        self.scene.frame_set(f)
+                        graph = context.evaluated_depsgraph_get()
+                        self.sim.positions(obj.evaluated_get(graph), graph, f)
             finally:
                 self.scene.frame_set(original[0], subframe=original[1])
 
@@ -127,7 +135,8 @@ def status():
     if isinstance(_session, MemoryPreview):
         return f"内存 · {len(_session.data)} 帧 · {_session.data.nbytes/tissue_cache.MIB:.2f} MiB"
     if _session:
-        return f"实时 · 接触 {_session.contacts} 点 · {_session.ms:.1f} ms"
+        state = "抓握中" if _session.sim.grasps else f"接触 {_session.contacts} 点"
+        return f"实时 · {state} · {_session.ms:.1f} ms"
     return ""
 
 
