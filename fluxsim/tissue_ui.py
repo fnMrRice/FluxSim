@@ -157,7 +157,7 @@ def draw_fields(layout, scene, s):
             col.prop(s, 'field_' + key, slider=True)
 
 
-def draw_tissue(layout, context, obj):
+def draw_tissue(layout, context, obj, session=None):
     """Blender Soft Body's section order, with only FluxSim RNA and operators."""
     if conflict(obj):
         layout.label(text="请使用独立的软组织网格", icon='ERROR')
@@ -179,7 +179,12 @@ def draw_tissue(layout, context, obj):
     if body:
         body.prop(s, 'time_scale', text="速率")
         body.prop(s, 'inertia')
-    draw_cache(layout, context, obj, s)
+    if session or not live.status():
+        draw_cache(layout, context, obj, s, session)
+    else:
+        body = section(layout, "cache", "缓存", closed=False)
+        if body:
+            body.label(text="停止当前预览后可操作此物体的缓存", icon='INFO')
     draw_goal(layout, obj, s)
     draw_edges(layout, obj, s)
     body = section(layout, "self_collision", "自碰撞", toggle=(s, 'use_self_collision'))
@@ -242,7 +247,10 @@ class FLUXSIM_PT_Tissue(bpy.types.Panel):
         return bool(live.status()) or (active_mesh(context) and context.object.fluxsim_skin.enabled)
 
     def draw(self, context):
-        if not live.draw_status(self.layout):
+        session = live.draw_status(self.layout, context.object)
+        if session:
+            draw_tissue(self.layout, context, session.source, session)
+        elif active_mesh(context) and context.object.fluxsim_skin.enabled:
             draw_tissue(self.layout, context, context.object)
 
 

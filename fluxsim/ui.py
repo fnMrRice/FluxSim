@@ -100,8 +100,9 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
     def draw(self, context):
         ui, obj = self.layout, context.active_object
         ui.use_property_decorate = False
-        if live.draw_status(ui):
-            return
+        session = live.draw_status(ui, obj)
+        if session:
+            obj = session.source
         if not obj or obj.type != 'MESH':
             ui.label(text="选择网格", icon='INFO')
             return
@@ -109,7 +110,7 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             ui.label(text="已烘焙副本，请选择原件", icon='INFO')
             ui.label(text=obj['_flux_baked_from'].name)
             return
-        if context.mode == 'EDIT_MESH':
+        if not session and context.mode == 'EDIT_MESH':
             ui.operator("fluxsim.round_surface", icon='MOD_SMOOTH')
             if obj.fluxsim_skin.enabled:
                 ui.operator("fluxsim.fem_region", icon='GROUP_VERTEX')
@@ -123,7 +124,7 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
                 ui.operator("fluxsim.skin_region", icon='GROUP_VERTEX')
                 ui.label(text="初次创建独立跟随组，其余区域固定")
             return
-        if not mesh_ready(context):
+        if not session and not mesh_ready(context):
             ui.label(text="请在物体模式选择可编辑网格")
             return
         ui.label(text=obj.name, icon='MESH_DATA')
@@ -131,7 +132,7 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
         has_sim = any(m.type in {'CLOTH', 'SOFT_BODY'} for m in obj.modifiers)
         if obj.fluxsim_skin.enabled:
             ui.label(text="软组织 · XPBD + FEM", icon='MOD_SOFT')
-            draw_tissue(ui, context, obj)
+            draw_tissue(ui, context, obj, session)
         elif not has_sim and not conflict(obj):
             ui.operator("fluxsim.skin_enable", text="软组织 · XPBD + FEM", icon='MOD_SOFT')
             if not modifier(obj, 'MESH_CACHE'):

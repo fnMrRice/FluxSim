@@ -340,15 +340,25 @@ class FLUXSIM_OT_TissueAll(bpy.types.Operator):
         return {'FINISHED'}
 
 
-def draw_status(layout):
-    if _session:
-        from .cache_ui import draw_cache
-        obj = _session.source
-        draw_cache(layout, bpy.context, obj, obj.fluxsim_skin, _session)
-        return True
-    if _last_error:
-        layout.label(text=_last_error[:90], icon='ERROR')
-    return False
+def draw_status(layout, obj):
+    """Resolve preview selection without replacing the source's settings form."""
+    if not _session:
+        if _last_error:
+            layout.label(text=_last_error[:90], icon='ERROR')
+        return None
+    # Hiding the source can leave no active object. A batch can also have
+    # several proxies; bind each to its own source, not always the first one.
+    if obj is None or obj == _session.source or obj == _session.preview:
+        return _session
+    if isinstance(_session, MemoryPreview):
+        for other in _session.companions:
+            if obj == other.source or obj == other.preview:
+                return other
+    # Leave an unrelated selection's own controls accessible.
+    row = layout.row(align=True)
+    row.label(text="正在预览 · " + _session.source.name, icon='TIME')
+    row.operator("fluxsim.live_stop", icon='PAUSE')
+    return None
 
 
 HANDLERS = (('frame_change_post', frame_changed), ('save_pre', stop), ('load_pre', stop),
