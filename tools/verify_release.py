@@ -70,6 +70,7 @@ def verify(exe, archive):
         run(ROOT / "tests" / "check_native_loop.py", "--installed")
         run(ROOT / "tests" / "check_live_contact.py", "--installed")
         run(ROOT / "tests" / "check_playback_modes.py", "--installed")
+        run(ROOT / "tests" / "check_tissue_cache.py", "--installed")
         run(ROOT / "tests" / "check_tissue_controls.py", "--installed")
         run(ROOT / "tests" / "check_effectors.py", "--installed")
         run(Path(__file__).resolve(), "remove", tmp, archive)

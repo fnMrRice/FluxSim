@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "fluxsim"
-version = "2.3.0"
+version = "2.4.0"
 name = "FluxSim"
 tagline = "XPBD 与四面体 FEM 软组织、局部圆润及原生物理工具"
 maintainer = "FluxSim"

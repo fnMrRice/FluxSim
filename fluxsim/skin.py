@@ -6,7 +6,7 @@ from bpy.props import (BoolProperty, EnumProperty, FloatProperty, IntProperty,
 
 from .physics import mesh_ready
 from .controls import PROPERTIES
-from . import live
+from . import cache_ui, live
 from .tissue_cache import attach, bake, cache_modifier, load_header
 
 
@@ -86,6 +86,7 @@ class FLUXSIM_PG_Tissue(bpy.types.PropertyGroup):
 
 
 FLUXSIM_PG_Tissue.__annotations__.update(PROPERTIES)
+FLUXSIM_PG_Tissue.__annotations__.update(cache_ui.PROPERTIES)
 
 
 def conflict(obj):
@@ -112,6 +113,7 @@ class FLUXSIM_OT_EnableTissue(bpy.types.Operator):
         if not s.cache_name:
             s.cache_name = bpy.path.clean_name(obj.name)
             s.frame_start, s.frame_end = context.scene.frame_start, context.scene.frame_end
+        cache_ui.ensure_slots(s)
         return {'FINISHED'}
 
 

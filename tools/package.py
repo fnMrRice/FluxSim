@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "blender_manifest.toml"
 KERNEL = "tissue_xpbd.dll"
 FILES = ("__init__.py", MANIFEST, "physics.py", "rounding.py", "ui.py",
-         "skin.py", "controls.py", "effectors.py", "dynamics.py", "tissue.py", "tissue_cache.py", "tissue_ui.py", "live.py", KERNEL)
+         "skin.py", "controls.py", "effectors.py", "dynamics.py", "tissue.py", "tissue_cache.py",
+         "cache_ui.py", "tissue_ui.py", "live.py", KERNEL)
 
 
 def source_file(name):

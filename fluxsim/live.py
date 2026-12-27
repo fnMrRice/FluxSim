@@ -89,15 +89,24 @@ class Preview:
 
 class MemoryPreview(Preview):
     mode = 'MEMORY'
+    companions = ()
+
+    def close(self):
+        for other in self.companions:
+            other.close()
+        self.companions = ()
+        super().close()
 
     def sample(self, context):
+        s = self.source.fluxsim_skin
+        self.step = s.frame_step
+        self.end = tissue_cache.frame_range(self.scene, s)[1]
         self.start, self.data, self.info = tissue_cache.memory_bake(context, self.source)
         self.data.flags.writeable = False
 
     def positions(self, source, graph, frame):
         # Time seeking and a loop wrap are identical: no solver state or cache writes.
-        i = min(max(frame-self.start, 0), len(self.data)-1)
-        return self.data[i]
+        return tissue_cache.memory_frame(self.data, self.start, self.end, self.step, frame)
 
 
 class LivePreview(Preview):
@@ -133,7 +142,10 @@ class LivePreview(Preview):
 
 def status():
     if isinstance(_session, MemoryPreview):
-        return f"内存 · {len(_session.data)} 帧 · {_session.data.nbytes/tissue_cache.MIB:.2f} MiB"
+        if _session.companions:
+            size = sum(p.data.nbytes for p in (_session, *_session.companions))
+            return f"内存 · {1+len(_session.companions)} 个物体 · {size/tissue_cache.MIB:.2f} MiB"
+        return f"内存 · {_session.end-_session.start+1} 帧 · {_session.data.nbytes/tissue_cache.MIB:.2f} MiB"
     if _session:
         state = "抓握中" if _session.sim.grasps else f"接触 {_session.contacts} 点"
         return f"实时 · {state} · {_session.ms:.1f} ms"
@@ -166,6 +178,9 @@ def frame_changed(scene, graph):
         return
     try:
         _session.update(scene, graph)
+        if isinstance(_session, MemoryPreview):
+            for other in _session.companions:
+                other.update(scene, graph)
     except Exception as exc:
         _last_error = str(exc)
         print("FluxSim 接触预览已停止:", exc)
@@ -230,14 +245,18 @@ class FLUXSIM_OT_MemoryToDisk(bpy.types.Operator):
 
     def execute(self, context):
         playback = _session
+        items = (playback, *playback.companions)
         try:
-            tissue_cache.store_memory(playback.source, playback.start, playback.data, playback.info)
+            for item in items:
+                tissue_cache.store_memory(item.source, item.start, item.data, item.info,
+                                          step=item.step, end=item.end)
         except (RuntimeError, ValueError, OSError, MemoryError) as exc:
             self.report({'WARNING'}, str(exc) or "转存失败，内存缓存已保留")
             return {'CANCELLED'}
         stop()
-        playback.source.fluxsim_skin.playback_mode = 'DISK'
-        self.report({'INFO'}, f"已转存 {len(playback.data)} 帧")
+        for item in items:
+            item.source.fluxsim_skin.playback_mode = 'DISK'
+        self.report({'INFO'}, f"已转存 {playback.end-playback.start+1} 帧")
         return {'FINISHED'}
 
 
@@ -250,46 +269,82 @@ class FLUXSIM_OT_LiveStop(bpy.types.Operator):
         return _session is not None
 
     def execute(self, context):
+        source = _session.source if isinstance(_session, LivePreview) else None
         stop()
+        if source:
+            source.fluxsim_skin.use_realtime = False
         return {'FINISHED'}
 
 
-def draw_modes(layout, settings):
-    """Use the same cache section before and during a preview."""
-    header, body = layout.panel("fluxsim_tissue_cache", default_closed=False)
-    header.label(text="缓存")
-    if not body:
-        if _session:
-            header.operator("fluxsim.live_stop", text="", icon='PAUSE')
-        return None
-    body.use_property_split = True
-    body.use_property_decorate = False
-    row = body.row(align=True)
-    row.use_property_split = False
-    row.prop(settings, 'playback_mode', expand=True)
-    return body
+class FLUXSIM_OT_TissueAll(bpy.types.Operator):
+    bl_idname = 'fluxsim.tissue_all'
+    bl_label = "批量处理软组织缓存"
+    bl_description = "处理当前视图层可见的 FluxSim 软组织；解除烘焙保留文件，跳过实时物体"
+    action: bpy.props.EnumProperty(items=[('BAKE', "烘焙", ""), ('FREE', "解除", ""),
+                                         ('UPDATE', "计算至帧", "")])
+
+    @classmethod
+    def poll(cls, context):
+        return bool(not _session and context.mode == 'OBJECT' and context.screen and
+                    not context.screen.is_animation_playing and not bpy.app.is_job_running('RENDER')
+                    and context.active_object and not context.active_object.fluxsim_skin.use_realtime)
+
+    def execute(self, context):
+        from .skin import conflict, unlink
+        global _session, _last_error
+        targets = [o for o in context.view_layer.objects if o.type == 'MESH' and o.is_editable
+                   and o.fluxsim_skin.enabled and not o.fluxsim_skin.use_realtime
+                   and o.visible_get() and not conflict(o)]
+        targets.sort(key=lambda o: o != context.active_object)
+        memory, done = [], 0
+        try:
+            for obj in targets:
+                s = obj.fluxsim_skin
+                linked = tissue_cache.cache_modifier(obj)
+                if self.action == 'FREE':
+                    if linked:
+                        unlink(obj)
+                        done += 1
+                    continue
+                if linked and s.use_disk_cache:
+                    continue
+                start, end = tissue_cache.frame_range(context.scene, s)
+                if self.action == 'UPDATE':
+                    end = min(context.scene.frame_current, end)
+                    if end <= start:
+                        continue
+                if s.use_disk_cache and self.action == 'BAKE':
+                    tissue_cache.bake(context, obj)
+                else:
+                    previous = s.scene_range, s.frame_start, s.frame_end
+                    try:
+                        s.scene_range, s.frame_start, s.frame_end = False, start, end
+                        preview = MemoryPreview(context, obj)
+                        memory.append(preview)
+                        preview.prepare(context)
+                    finally:
+                        s.scene_range, s.frame_start, s.frame_end = previous
+                done += 1
+            if memory:
+                _session = memory[0]
+                _session.companions = tuple(memory[1:])
+                for name, func in HANDLERS:
+                    getattr(bpy.app.handlers, name).append(func)
+                _last_error = ""
+        except Exception as exc:
+            for item in memory:
+                item.close()
+            self.report({'WARNING'}, f"{obj.name}：{exc}")
+            return {'CANCELLED'}
+        self.report({'INFO'}, f"已处理 {done} 个软组织物体")
+        return {'FINISHED'}
 
 
 def draw_status(layout):
     if _session:
-        s = _session.source.fluxsim_skin
-        layout = draw_modes(layout, s)
-        if not layout:
-            return True
-        layout.label(text=status(), icon='TIME')
-        extra = (_session.info.splitlines()[1:] if isinstance(_session, MemoryPreview)
-                 else _session.sim.diagnostics())
-        for line in extra:
-            layout.label(text=line)
-        if isinstance(_session, MemoryPreview):
-            layout.label(text="切换、保存或停止会释放内存", icon='INFO')
-            layout.prop(s, 'directory')
-            layout.prop(s, 'cache_name')
-            row = layout.row(align=True)
-            row.operator("fluxsim.memory_to_disk", icon='FILE_TICK')
-            row.operator("fluxsim.live_stop", text="释放内存", icon='X')
-        else:
-            layout.operator("fluxsim.live_stop", icon='PAUSE')
+        from .cache_ui import draw_cache
+        obj = _session.source
+        draw_cache(layout, bpy.context, obj, obj.fluxsim_skin, _session)
         return True
     if _last_error:
         layout.label(text=_last_error[:90], icon='ERROR')
@@ -298,4 +353,5 @@ def draw_status(layout):
 
 HANDLERS = (('frame_change_post', frame_changed), ('save_pre', stop), ('load_pre', stop),
             ('undo_pre', stop), ('redo_pre', stop))
-CLASSES = (FLUXSIM_OT_LiveStart, FLUXSIM_OT_MemoryStart, FLUXSIM_OT_MemoryToDisk, FLUXSIM_OT_LiveStop)
+CLASSES = (FLUXSIM_OT_LiveStart, FLUXSIM_OT_MemoryStart, FLUXSIM_OT_MemoryToDisk,
+           FLUXSIM_OT_LiveStop, FLUXSIM_OT_TissueAll)

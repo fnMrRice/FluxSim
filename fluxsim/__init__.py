@@ -1,8 +1,8 @@
 """FluxSim: native physics, volumetric tissue and opt-in contact preview."""
 import bpy
-from . import live, physics, rounding, skin, tissue, tissue_ui, ui
+from . import cache_ui, live, physics, rounding, skin, tissue, tissue_ui, ui
 
-CLASSES = (*physics.CLASSES, *rounding.CLASSES, *skin.CLASSES, *live.CLASSES,
+CLASSES = (*physics.CLASSES, *rounding.CLASSES, *cache_ui.CLASSES, *skin.CLASSES, *live.CLASSES,
            *tissue_ui.CLASSES, *ui.CLASSES)
 
 
@@ -17,6 +17,7 @@ def register():
 
 
 def unregister():
+    cache_ui.cancel_pending()
     live.stop()
     skin.sync_visibility(unloading=True)
     bpy.types.PHYSICS_PT_softbody_cache.remove(ui.draw_loop)

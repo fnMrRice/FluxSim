@@ -1,8 +1,7 @@
 """One XPBD + FEM form for both Physics Properties and the 3D View sidebar."""
-import os
-
 import bpy
-from . import live, tissue_cache
+from . import live
+from .cache_ui import draw_cache
 from .controls import FIELD_GROUPS
 from .skin import cache_modifier, conflict
 
@@ -56,70 +55,6 @@ def draw_region(layout, context, obj, s):
     row = body.row()
     row.enabled = bool(obj.vertex_groups.get(s.hardness_group))
     row.prop(s, 'hardness', text="硬度倍率")
-
-
-def draw_cache(layout, context, obj, s):
-    body = live.draw_modes(layout, s)
-    if not body:
-        return
-    md = cache_modifier(obj)
-    scene = context.scene
-    if s.playback_mode != 'DISK' and md and md.show_render:
-        body.label(text="渲染仍使用已链接的硬盘缓存", icon='INFO')
-    if s.playback_mode == 'LIVE':
-        body.operator("fluxsim.live_start", icon='PLAY')
-        return
-    body.prop(s, 'scene_range', text=f"使用场景范围  {scene.frame_start} – {scene.frame_end}")
-    if not s.scene_range:
-        frames = body.column(align=True)
-        frames.prop(s, 'frame_start', text="起始帧")
-        frames.prop(s, 'frame_end', text="结束帧")
-    if s.playback_mode == 'MEMORY':
-        body.prop(s, 'memory_limit')
-        start, end = tissue_cache.frame_range(scene, s)
-        size = tissue_cache.memory_size(scene, obj)/tissue_cache.MIB
-        valid = 2 <= end-start+1 <= 4096
-        if not valid:
-            body.label(text="请选择 2 至 4096 帧", icon='ERROR')
-        elif size > s.memory_limit:
-            body.label(text="超过上限，请缩短范围或提高上限", icon='ERROR')
-        elif context.screen.is_animation_playing:
-            body.label(text="先暂停播放再生成缓存", icon='INFO')
-        row = body.row()
-        row.enabled = valid and size <= s.memory_limit and not context.screen.is_animation_playing
-        label = f"生成内存缓存 · 约 {size:.2f} MiB" if valid else "生成内存缓存"
-        row.operator("fluxsim.memory_start", text=label, icon='PLAY')
-        return
-    body.prop(s, 'directory', text="保存目录")
-    body.prop(s, 'cache_name', text="缓存名称")
-    if md and not os.path.isfile(bpy.path.abspath(md.filepath, library=obj.library)):
-        warning = body.row()
-        warning.alert = True
-        warning.label(text="缓存缺失，请重新载入或烘焙", icon='ERROR')
-    actions = body.column(align=True)
-    actions.enabled = context.mode == 'OBJECT'
-    actions.operator("fluxsim.fem_bake", text="重新烘焙" if md else "烘焙到硬盘", icon='REC')
-    row = actions.row(align=True)
-    row.operator("fluxsim.fem_load", text="载入 PC2", icon='FILE_FOLDER')
-    if md:
-        row.operator("fluxsim.fem_unlink", text="解除链接", icon='UNLINKED')
-    if context.mode == 'EDIT_MESH':
-        body.label(text="按 Tab 回到物体模式烘焙", icon='INFO')
-    if not md:
-        return
-    body.separator()
-    path = body.row()
-    path.enabled = False
-    path.prop(md, 'filepath', text="已链接文件")
-    for line in s.stats.splitlines():
-        body.label(text=line)
-    row = body.row(align=True)
-    row.use_property_split = False
-    row.prop(md, 'show_viewport', text="视口", toggle=True)
-    row.prop(md, 'show_render', text="渲染", toggle=True)
-    body.prop(md, 'frame_start', text="播放起始帧")
-    body.prop(md, 'frame_scale', text="帧缩放")
-    body.prop(md, 'factor', text="混合权重", slider=True)
 
 
 def draw_goal(layout, obj, s):

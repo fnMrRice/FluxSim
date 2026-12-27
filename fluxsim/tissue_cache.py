@@ -1,4 +1,5 @@
 """Shared XPBD + FEM sampling for memory playback and external PC2 caches."""
+from math import gcd
 from pathlib import Path
 import struct
 import shutil
@@ -21,19 +22,25 @@ def cache_modifier(obj):
                      and m.persistent_uid == uid), None)
 
 
-def load_header(filename, count):
-    path = Path(bpy.path.abspath(filename)).resolve(strict=True)
+def _header(filename, count):
+    path = Path(bpy.path.abspath(str(filename))).resolve(strict=True)
     if not path.is_file() or path.suffix.lower() != '.pc2':
         raise ValueError("请选择 PC2 文件")
     with path.open('rb') as fp:
         raw = fp.read(HEADER.size)
     if len(raw) != HEADER.size:
         raise ValueError("缓存头损坏")
-    magic, version, n, start, step, frames = HEADER.unpack(raw)
-    if (magic != MAGIC or version != 1 or n != count or frames < 1 or step != 1.
-            or not np.isfinite(start) or path.stat().st_size != HEADER.size + n*POINT_BYTES*frames):
-        raise ValueError("请选择顶点数相同、每帧一个采样的完整 PC2")
-    return path, start, frames
+    magic, version, n, start, step, samples = HEADER.unpack(raw)
+    if (magic != MAGIC or version != 1 or n != count or samples < 1
+            or not step.is_integer() or not 1 <= step <= 4096 or not np.isfinite(start)
+            or path.stat().st_size != HEADER.size + n*POINT_BYTES*samples):
+        raise ValueError("请选择顶点数相同、整帧步长的完整 PC2")
+    return path, start, int(step), samples
+
+
+def load_header(filename, count):
+    path, start, stride, samples = _header(filename, count)
+    return path, start, 1 + (samples-1)*stride
 
 
 def _tail(md):
@@ -49,8 +56,10 @@ def use_rest_frame(obj):
                for md in obj.modifiers)
 
 
-def attach(obj, path, start, info=None):
+def attach(obj, path, start, info=None, *, stride=None):
     """Finish configuration before replacing the previous reference."""
+    if stride is None:
+        _, _, stride, _ = _header(path, len(obj.data.vertices))
     old = cache_modifier(obj)
     settings = obj.fluxsim_skin
     previous = settings.cache_uid, settings.stats
@@ -65,7 +74,10 @@ def attach(obj, path, start, info=None):
         md.show_viewport = True
         md.cache_format = 'PC2'
         md.time_mode, md.play_mode, md.deform_mode = 'FRAME', 'SCENE', 'OVERWRITE'
-        md.frame_start, md.frame_scale = start, 1.
+        # Blender FRAME mode indexes samples as frame * scale - offset;
+        # it does not apply the PC2 header's sample rate automatically.
+        md.interpolation = 'LINEAR'
+        md.frame_start, md.frame_scale = start/stride, 1./stride
         for prop, axis in (('forward_axis', 1), ('up_axis', 2)):
             items = md.bl_rna.properties[prop].enum_items
             setattr(md, prop, next(x.identifier for x in items if x.value == axis))
@@ -123,7 +135,7 @@ def parameters(scene, s):
                 resolution=int(s.resolution), surface=s.surface, foundation=s.foundation)
 
 
-def simulate(context, obj, start, frames, dst, weight, islands):
+def simulate(context, obj, start, frames, dst, weight, islands, *, step=1, stride=1):
     """Run the same sequential integrator as LivePreview, without a preview object."""
     scene = context.scene
     current = scene.frame_current, scene.frame_subframe
@@ -141,10 +153,19 @@ def simulate(context, obj, start, frames, dst, weight, islands):
             md.show_viewport = False
         sim = Simulation(context, obj, weight, islands)
         sim.capture_reference(context)
+        last = 0
         for i in range(frames):
             scene.frame_set(start+i)
             graph = context.evaluated_depsgraph_get()
-            dst[i] = sim.positions(obj.evaluated_get(graph), graph, start+i)
+            # Integrate even the discarded frames: the step is a storage option,
+            # never a larger physics timestep. Always retain the final pose.
+            xyz = sim.positions(obj.evaluated_get(graph), graph, start+i)
+            if i % step == 0 or i == frames-1:
+                index = (i+stride-1)//stride
+                dst[index] = xyz
+                for j in range(last+1, index):
+                    dst[j] = _lerp(dst[last], dst[index], (j-last)/(index-last))
+                last = index
             context.window_manager.progress_update(100.*(i+1)/frames)
         return sim.info(frames)
     finally:
@@ -157,10 +178,32 @@ def frame_range(scene, s):
     return (scene.frame_start, scene.frame_end) if s.scene_range else (s.frame_start, s.frame_end)
 
 
+def sample_count(start, end, step):
+    return 0 if end < start else 1 + (end-start+step-1)//step
+
+
+def _lerp(a, b, t):
+    return a*(1.-t) + b*t
+
+
+def memory_frame(data, start, end, step, frame):
+    """Linearly interpolate in frame time, including a shorter terminal interval."""
+    if frame <= start:
+        return data[0]
+    if frame >= end:
+        return data[-1]
+    index, offset = divmod(frame-start, step)
+    index = int(index)
+    if not offset:
+        return data[index]
+    duration = min(step, end-start-index*step)
+    return _lerp(data[index], data[index+1], offset/duration)
+
+
 def memory_size(scene, obj):
     """Uncompressed playback bytes, excluding transient solver workspace."""
     start, end = frame_range(scene, obj.fluxsim_skin)
-    return max(0, end-start+1) * len(obj.data.vertices) * POINT_BYTES
+    return sample_count(start, end, obj.fluxsim_skin.frame_step) * len(obj.data.vertices) * POINT_BYTES
 
 
 def _plan(context, obj, *, memory):
@@ -177,38 +220,48 @@ def _plan(context, obj, *, memory):
     islands = list(patches(obj.data, weight))
     if not islands:
         raise ValueError("请选择有权重的局部表面")
-    return start, (frames, len(weight), 3), weight, islands
+    return start, end, s.frame_step, weight, islands
 
 
-def _sample(context, obj, start, dst, weight, islands):
+def _sample(context, obj, start, end, step, stride, dst, weight, islands):
     wm = context.window_manager
     wm.progress_begin(0, 100)
     try:
-        return simulate(context, obj, start, len(dst), dst, weight, islands)
+        return simulate(context, obj, start, end-start+1, dst, weight, islands,
+                        step=step, stride=stride)
     finally:
         wm.progress_end()
 
 
 def memory_bake(context, obj):
     """Return one contiguous playback buffer. No directory, file or modifier required."""
-    start, shape, weight, islands = _plan(context, obj, memory=True)
+    start, end, step, weight, islands = _plan(context, obj, memory=True)
+    shape = sample_count(start, end, step), len(weight), 3
     data = np.empty(shape, dtype='<f4')
-    info = _sample(context, obj, start, data, weight, islands)
+    info = _sample(context, obj, start, end, step, step, data, weight, islands)
     return start, data, info
 
 
-def _write_pc2(obj, start, shape, write_samples):
+def _write_pc2(obj, start, end, step, write_samples):
     """Publish only after writing and closing a complete sibling temporary file."""
     s = obj.fluxsim_skin
-    if not s.directory or (s.directory.startswith('//') and not bpy.data.is_saved):
+    library = None
+    if s.use_library_path:
+        library = obj.library
+        if not library and obj.override_library and obj.override_library.reference:
+            library = obj.override_library.reference.library
+    if not s.directory or (s.directory.startswith('//') and not (library or bpy.data.is_saved)):
         raise ValueError("请先保存工程，或选择绝对缓存目录")
-    folder = Path(bpy.path.abspath(s.directory))
+    folder = Path(bpy.path.abspath(s.directory, library=library))
     if not folder.is_absolute():
         raise ValueError("请用 // 开头的相对路径或绝对路径")
     folder.mkdir(exist_ok=True, parents=True)
     name = bpy.path.clean_name(s.cache_name.strip() or obj.name)[:64]
-    frames, count, _ = shape
-    required = HEADER.size + frames*count*POINT_BYTES
+    # PC2 requires uniform spacing. For a short final span, the greatest common
+    # divisor preserves all original knots and both endpoints without padding.
+    stride = gcd(step, end-start) if end-start > step else end-start
+    samples, count = sample_count(start, end, stride), len(obj.data.vertices)
+    required = HEADER.size + samples*count*POINT_BYTES
     if required > shutil.disk_usage(folder).free:
         raise OSError("缓存磁盘剩余空间不足，请缩短范围或更换目录")
     path = folder / f'{name}-{uuid4().hex[:12]}.pc2'
@@ -217,15 +270,17 @@ def _write_pc2(obj, start, shape, write_samples):
     try:
         with tmp.open('x+b') as stream:
             pending = tmp
-            stream.write(HEADER.pack(MAGIC, 1, count, start, 1., frames))
-            info = write_samples(stream)
+            stream.write(HEADER.pack(MAGIC, 1, count, start, stride, samples))
+            info = write_samples(stream, stride, (samples, count, 3))
+            if stride != step:
+                info += f"\n步长 {step} · PC2 等间隔采样 {stride} 帧"
         if tmp.stat().st_size != required:
             raise OSError("缓存写入不完整，请检查磁盘空间")
         if path.exists():
             raise FileExistsError("缓存文件名冲突，请重试")
         tmp.rename(path)
         pending = path
-        attach(obj, path, start, info)
+        attach(obj, path, start, info, stride=stride)
         pending = None
     finally:
         if pending is not None:
@@ -233,31 +288,41 @@ def _write_pc2(obj, start, shape, write_samples):
 
 
 def bake(context, obj):
-    start, shape, weight, islands = _plan(context, obj, memory=False)
+    start, end, step, weight, islands = _plan(context, obj, memory=False)
 
-    def sample_file(stream):
+    def sample_file(stream, stride, shape):
         stream.flush()
         dst = np.memmap(stream, dtype='<f4', mode='r+', offset=HEADER.size, shape=shape)
         try:
-            info = _sample(context, obj, start, dst, weight, islands)
+            info = _sample(context, obj, start, end, step, stride, dst, weight, islands)
             dst.flush()
             return info
         finally:
             dst._mmap.close()
 
-    _write_pc2(obj, start, shape, sample_file)
+    _write_pc2(obj, start, end, step, sample_file)
 
 
-def store_memory(obj, start, data, info):
+def store_memory(obj, start, data, info, *, step=1, end=None):
     """Promote the sampled range as-is, even if the UI frame range has since changed."""
     if (not isinstance(data, np.ndarray) or data.dtype != np.dtype('<f4')
             or data.ndim != 3 or data.shape[1:] != (len(obj.data.vertices), 3)
             or not 2 <= len(data) <= 4096 or not data.flags.c_contiguous):
         raise ValueError("内存缓存与当前网格不匹配，请重新解算")
 
-    def write_buffer(stream):
-        # A buffer view, not data.tobytes(): do not allocate a second full cache.
-        stream.write(memoryview(data).cast('B'))
+    if end is None:
+        end = start+(len(data)-1)*step
+    if step < 1 or not 1 <= end-start < 4096 or sample_count(start, end, step) != len(data):
+        raise ValueError("内存缓存的步长与帧范围不匹配，请重新解算")
+
+    def write_buffer(stream, stride, shape):
+        # No second full cache, even when interpolating a partial final span.
+        if shape == data.shape:
+            stream.write(memoryview(data).cast('B'))
+        else:
+            for frame in range(start, end+1, stride):
+                xyz = memory_frame(data, start, end, step, frame)
+                stream.write(memoryview(xyz).cast('B'))
         return info
 
-    _write_pc2(obj, start, data.shape, write_buffer)
+    _write_pc2(obj, start, end, step, write_buffer)
