@@ -1,5 +1,6 @@
 # Blender packaging and local validation
 /build/
+/releases/
 *.zip
 *.blend[0-9]*
 *.blend@
