@@ -1,8 +1,8 @@
 schema_version = "1.0.0"
 id = "fluxsim"
-version = "1.0.0"
+version = "1.1.0"
 name = "FluxSim"
-tagline = "实时布料与皮肤模拟，支持骨骼跟随、局部软硬、重力与形态键烘焙"
+tagline = "实时布料与皮肤模拟，支持自碰撞、双向接触、三维体积 FEM 与联合烘焙"
 maintainer = "FluxSim"
 type = "add-on"
 tags = ["Physics"]
