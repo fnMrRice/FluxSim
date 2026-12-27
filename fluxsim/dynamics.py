@@ -83,6 +83,52 @@ def _controls(obj, s, read):
                 tolerance=s.error_threshold, fuzzy=s.fuzzy), fields
 
 
+class _CacheSeam:
+    """Join a local re-solve to a moving PC2 without smoothing the model itself."""
+
+    def __init__(self, mesh, rest, weight, islands):
+        edges = np.empty((len(mesh.edges), 2), dtype=np.int32)
+        mesh.edges.foreach_get('vertices', edges.ravel())
+        a, b = edges.T
+        i, j = np.r_[a, b], np.r_[b, a]
+        inside = weight[i] > 0.
+        i, j = i[inside], j[inside]
+
+        # Five inward edge rings, with the deepest ring of each small island
+        # pinned too. Only actual neighbors participate, never a nearby fold.
+        ring = np.where(weight > 0., 6, 0)
+        for _ in range(5):
+            np.minimum.at(ring, i, ring[j]+1)
+        width = np.zeros_like(ring)
+        for ids in islands:
+            width[ids] = ring[ids].max()-1
+        moving = (ring > 0) & (ring <= width)
+        self.band = np.flatnonzero(moving)
+        if not len(self.band):
+            return
+        mask = moving[i]
+        i, j = i[mask], j[mask]
+        # Compact rows and a one-ring halo keep the frame cost local.
+        self.vertices = np.union1d(j, self.band)
+        self.col = np.searchsorted(self.vertices, j)
+        self.row = np.searchsorted(self.band, i)
+        self.update = np.searchsorted(self.vertices, self.band)
+        length = np.linalg.norm(rest[i]-rest[j], axis=1)
+        h = 1./np.maximum(length, 1.e-9)
+        self.coef = h/np.bincount(self.row, h)[self.row]
+        self.rate = np.where(ring[self.band] == width[self.band], .3, .6)[:, None]
+
+    def join(self, xyz, original):
+        # Relax only the *correction* relative to this frame's animated
+        # surface. Exterior corrections stay zero, the FEM core stays exact.
+        residual = xyz[self.vertices].astype(np.float64) - original
+        for _ in range(12):
+            mean = np.stack([np.bincount(self.row, self.coef*v[self.col])
+                             for v in residual.T], axis=1)
+            residual[self.update] += self.rate*(mean-residual[self.update])
+        xyz[self.band] = original[self.update] + residual[self.update]
+
+
 class Simulation:
     """Identical XPBD steps for real time, random-access memory and external PC2."""
 
@@ -105,7 +151,7 @@ class Simulation:
         self.reference = cache.use_rest_frame(source)
         if self.reference and not self.colliders:
             raise ValueError("已有网格缓存，请指定接触网格以重算局部区域")
-        self.rest = self.last = None
+        self.rest = self.last = self.seam = None
         self.contacts = self.peak_contacts = self.grasps = 0
         self.drift = self.max_error = 0.
         self.max_steps = 0
@@ -119,6 +165,8 @@ class Simulation:
             self.rest = _coords(src.data), _coords(src.data, 'normal')
             if len(self.rest[0]) != len(self.weight):
                 raise ValueError("参考帧顶点数不同，请检查拓扑")
+            seam = _CacheSeam(self.source.data, self.rest[0], self.weight, self.islands)
+            self.seam = seam if len(seam.band) else None
 
     def positions(self, source, graph, frame):
         reset = self.last is None or frame <= self.last or frame-self.last > 4
@@ -130,6 +178,8 @@ class Simulation:
             raise ValueError("请检查零缩放与物体变换")
         inverse = np.linalg.inv(linear)
         base = self.rest[0] if self.reference else xyz
+        if self.seam:
+            original = xyz[self.seam.vertices]
         collider, triangles = _obstacle(self.colliders, graph, self.unit)
         handle, grip = None, 0.
         if self.handle:
@@ -162,6 +212,8 @@ class Simulation:
                     self.max_error = max(self.max_error, solver.error_mm)
                 xyz[ids] += delta @ inverse.T
                 contacts += solver.contacts
+        if self.seam:
+            self.seam.join(xyz, original)
         if not np.isfinite(xyz).all():
             raise ValueError("形变出现无效坐标")
         self.contacts = contacts

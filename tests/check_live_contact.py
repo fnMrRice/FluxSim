@@ -57,6 +57,46 @@ def check_clean(obj, base, meshes):
     np.testing.assert_array_equal(coordinates(obj), base)
 
 
+def check_reference(obj, base, active, center, pulled):
+    # Opposing motion in an external PC2 must not leave a hard cut along
+    # the local simulation mask. Neither the core nor the exterior may drift.
+    import struct
+    edges = np.array([e.vertices[:] for e in obj.data.edges])
+    motion = np.repeat(base[None], len(pulled), axis=0).astype('<f4')
+    motion[1:, :, 2] -= .015
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "base.pc2"
+        path.write_bytes(struct.pack('<12siiffi', b'POINTCACHE2', 1, len(base),
+                                     1., 1., len(motion)) + motion.tobytes())
+        md = obj.modifiers.new("Original", 'MESH_CACHE')
+        md.cache_format = 'PC2'
+        md.filepath, md.frame_start = str(path), 1.
+        for prop, axis in (('forward_axis', 1), ('up_axis', 2)):
+            items = md.bl_rna.properties[prop].enum_items
+            setattr(md, prop, next(x.identifier for x in items if x.value == axis))
+        for mode in ('LIVE', 'MEMORY'):
+            scene.frame_set(1)
+            ctx.view_layer.objects.active = obj
+            obj.select_set(True)
+            obj.fluxsim_skin.playback_mode = mode
+            assert (api.live_start() if mode == 'LIVE' else api.memory_start()) == {'FINISHED'}
+            states = np.stack([sample(obj, base, f) for f in range(1, 33)])
+            np.testing.assert_allclose(states[0], 0., atol=1.e-7)
+            np.testing.assert_allclose(states[:, ~active], (motion-base)[:, ~active], atol=1.e-7)
+            np.testing.assert_allclose(states[:, center], pulled[:, center], atol=1.e-6)
+            if mode == 'LIVE':
+                live_result = states
+            else:
+                np.testing.assert_allclose(states, live_result, atol=1.e-6)
+            a, b = edges.T
+            jump = abs(states[21, a, 2]-states[21, b, 2]).max()
+            assert jump < .014, jump
+            assert api.live_stop() == {'FINISHED'}
+        obj.modifiers.remove(md)
+    scene.frame_set(1)
+    print(f'CACHE_SEAM_OK max_jump={jump:.6f} core and exterior preserved')
+
+
 def run():
     scene.frame_start, scene.frame_end = 1, 32
     scene.render.fps, scene.render.fps_base = 24, 1.
@@ -139,6 +179,7 @@ def run():
     np.testing.assert_allclose(sample(obj, base, 22), pulled[21], atol=1.e-6)
     assert api.live_stop() == {'FINISHED'}
     print(f'GRASP_OK tangential={shift:.6f} lift={lift:.6f} release={pulled[-1, center, 2]:.6f}')
+    check_reference(obj, base, active, center, pulled)
 
     # Leave the second preview running so unregister must perform the cleanup.
     ctx.view_layer.objects.active = obj
