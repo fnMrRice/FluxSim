@@ -9,10 +9,15 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("WARP_CACHE_PATH", str(ROOT / 'build' / 'warp_test_cache'))
-sys.path[:0] = [str(ROOT / "build" / "deps"), str(ROOT / "fluxsim")]
-import warp as wp
-from fem import FEM
-del sys.path[:2]
+if '--native' in sys.argv:
+    sys.path.insert(0, str(ROOT))
+    from fluxsim.native_fem import FEM
+    from fluxsim.compute import available
+else:
+    sys.path[:0] = [str(ROOT / "build" / "deps"), str(ROOT / "fluxsim")]
+    from warp import is_cuda_available as available
+    from fem import FEM
+    del sys.path[:2]
 
 
 P = np.array([[0., 0., 0.], [.15, 0., 0.], [.02, .15, 0.], [-.01, .01, .15]], np.float32)
@@ -151,7 +156,7 @@ if __name__ == "__main__":
         raise AssertionError("accepted degenerate reference mesh")
     for test in (check_one, check_local, check_block):
         cpu = test('cpu')
-        if wp.is_cuda_available():
+        if available():
             gpu = test('cuda:0')
             np.testing.assert_allclose(cpu, gpu, rtol=1.e-5, atol=3.e-6)
             print("FEM_MATCH", test.__name__, "max_err=%.8f" % np.abs(cpu - gpu).max())
