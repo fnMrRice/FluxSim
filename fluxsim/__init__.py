@@ -1,6 +1,6 @@
 """FluxSim | Blender extension for live cloth and soft surface motion."""
 import bpy
-from . import settings, ui, runtime, cpu
+from . import settings, ui, runtime, cpu, compute
 
 CLASSES = (settings.FLUXSIM_PG_Settings, settings.FLUXSIM_PG_Playback, *ui.CLASSES)
 
@@ -24,4 +24,5 @@ def unregister():
     del bpy.types.Object.fluxsim
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
+    compute.release()
     cpu.release()
