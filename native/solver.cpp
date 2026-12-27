@@ -8,6 +8,7 @@
 #include "volume.h"
 #include "contact.h"
 #include "projective.h"
+#include "springs.h"
 #ifdef _WIN32
 #include <intrin.h>
 #define API extern "C" __declspec(dllexport)
