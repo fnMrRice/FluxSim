@@ -7,6 +7,7 @@
 #include "edges.h"
 #include "volume.h"
 #include "contact.h"
+#include "projective.h"
 #ifdef _WIN32
 #include <intrin.h>
 #define API extern "C" __declspec(dllexport)
