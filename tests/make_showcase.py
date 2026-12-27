@@ -42,7 +42,7 @@ def lathe(group, name, x, rings, materials):
     return o
 
 
-def stage(scene):
+def stage(scene, single=False):
     group = collection(scene, "04 · 展台")
     floor = demos._material("深岩", (.048, .068, .097), .82)
     slate = demos._material("石墨", (.112, .145, .19), .34, .16)
@@ -56,8 +56,11 @@ def stage(scene):
              (1.675, -.129, 1), (1.675, -.106, 0), (1.691, -.101, 2),
              (1.707, -.086, 2), (1.71, -.066, 2), (1.71, -.025, 2),
              (1.699, .001, 2), (1.675, .015, 2), (1.647, .018, 2)]
-    for i, x in enumerate((-3.7, 0, 3.7), 1):
+    for i, x in enumerate((0.,) if single else (-3.7, 0, 3.7), 1):
         lathe(group, f"雾瓷台 · {i:02d}", x, rings, [slate, bronze, porcelain])
+    if single:
+        group.hide_select = True
+        return
     lathe(group, "球托", -3.7, [(.25, .018, 0), (.25, .048, 0), (.23, .066, 1)],
           [slate, bronze])
     lathe(group, "裙撑", 0, [(.34, .018, 0), (.34, .041, 0), (.318, .057, 1),
@@ -183,23 +186,43 @@ def main():
     scene.frame_end = scene.fluxsim_play.bake_end = 65
     scene.fluxsim_play.sync = True
     scene.frame_set(1)
-    bake_demo(ctx, 'CLOTH', "01 · 双边方巾", (-.7, 0, 0))
-    skirt = bake_demo(ctx, 'FOLLOW', "02 · 裙摆跟随", (0, 3.45, 0))
-    bake_demo(ctx, 'SKIN', "03 · 弹性软垫", (.7, 0, 0))
+    single = '--pair' in sys.argv
+    if single:
+        from fluxsim.interaction_demo import create_interaction
+        scene.cursor.location = (0, -3.5, 0)
+        sources = create_interaction(ctx)
+        outputs = runtime.bake(ctx, sources)
+        for src, dst in zip(sources, outputs):
+            dst.hide_render = False
+            src.hide_set(True)
+            src.hide_render = True
+            sub = dst.modifiers.new('平滑表面', 'SUBSURF')
+            sub.levels = 1
+            sub.render_levels = 2
+        active = outputs[0]
+        active.modifiers.new('织物厚度', 'SOLIDIFY').thickness = .008
+    else:
+        bake_demo(ctx, 'CLOTH', "01 · 双边方巾", (-.7, 0, 0))
+        active = bake_demo(ctx, 'FOLLOW', "02 · 裙摆跟随", (0, 3.45, 0))
+        bake_demo(ctx, 'SKIN', "03 · 弹性软垫", (.7, 0, 0))
     scene.cursor.location = (0, 0, 0)
-    stage(scene)
+    stage(scene,single)
     setup_camera(scene)
-    scene.frame_set(27)
+    if single:
+        scene.camera.data.ortho_scale = 4.65
+        scene.render.resolution_y = 1200
+        scene.camera.location.z -= .23
+    scene.frame_set(32 if single else 27)
     viewport(ctx)
     for other in ctx.selected_objects:
         other.select_set(False)
-    skirt.select_set(True)
-    ctx.view_layer.objects.active = skirt
+    active.select_set(True)
+    ctx.view_layer.objects.active = active
     ctx.view_layer.update()
     ctx.preferences.filepaths.save_version = 0
     ctx.preferences.filepaths.file_preview_type = 'NONE'
     (ROOT / 'releases').mkdir(exist_ok=True)
-    filename = str(ROOT / 'releases' / "FluxSim-Demo.blend")
+    filename = str(ROOT / 'releases' / ("FluxSim-Contact.blend" if single else "FluxSim-Demo.blend"))
     if bpy.ops.wm.save_as_mainfile(filepath=filename, compress=True) != {'FINISHED'}:
         raise RuntimeError("Could not save " + filename)
     print(f"SAVED {filename}")
