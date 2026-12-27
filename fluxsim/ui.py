@@ -140,12 +140,41 @@ class FLUXSIM_OT_Assign(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class FLUXSIM_OT_Mark(bpy.types.Operator):
+    bl_idname = 'fluxsim.mark'
+    bl_label = '设置可撕边'
+    bl_description = '修改所选边的可撕标记，不更改 UV 接缝'
+    bl_options = {'UNDO'}
+    clear: BoolProperty(default=False)
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'EDIT_MESH' and not live.bodies
+
+    def execute(self, context):
+        obj = context.active_object
+        bm = bmesh.from_edit_mesh(obj.data)
+        if not any(e.select and not e.hide and (self.clear or e.is_manifold) for e in bm.edges):
+            self.report({'WARNING'}, "请选中一条连续的网格内部边线")
+            return {'CANCELLED'}
+        layers = bm.edges.layers.bool
+        layer = layers.get('flux_tear') or layers.new('flux_tear')
+        marked = [e for e in bm.edges if e.select and not e.hide and (self.clear or e.is_manifold)]
+        for edge in marked:
+            edge[layer] = not self.clear
+        obj.fluxsim.tearing = any(e[layer] for e in bm.edges)
+        bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
+        self.report({'INFO'}, f"已更新 {len(marked)} 条边")
+        return {'FINISHED'}
+
+
 class FLUXSIM_OT_Demo(bpy.types.Operator):
     bl_idname = 'fluxsim.demo'
     bl_label = '新建示例'
     bl_options = {'UNDO'}
     kind: EnumProperty(items=[('CLOTH','落布',''), ('FOLLOW','裙摆',''), ('SKIN','软垫',''),
-                              ('PAIR','互撞','布料落向动态 FEM 软垫')])
+                              ('PAIR','互撞','布料落向动态 FEM 软垫'),
+                              ('TEAR','撕裂','拉开布料，观察缝线逐步断开')])
 
     @classmethod
     def poll(cls, context):
@@ -156,6 +185,9 @@ class FLUXSIM_OT_Demo(bpy.types.Operator):
             if self.kind == 'PAIR':
                 from .interaction_demo import create_interaction
                 create_interaction(context)
+            elif self.kind == 'TEAR':
+                from .tear_demo import create_demo as create_tear
+                create_tear(context)
             else:
                 create_demo(context, self.kind)
             if context.area and context.area.type == 'VIEW_3D':
@@ -164,7 +196,7 @@ class FLUXSIM_OT_Demo(bpy.types.Operator):
                     if bpy.ops.view3d.view_selected.poll():
                         bpy.ops.view3d.view_selected()
             label = "点「全部所选」，按空格播放" if self.kind == 'PAIR' else "点击「开始预览」"
-            if self.kind in {'SKIN', 'FOLLOW'}:
+            if self.kind in {'SKIN', 'FOLLOW', 'TEAR'}:
                 label += "，再按空格播放动画"
             self.report({'INFO'}, label)
         except Exception as exc:
@@ -251,7 +283,9 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             row.enabled = context.mode == 'OBJECT'
             for k, label in (('CLOTH', '落布'), ('FOLLOW', '裙摆'), ('SKIN', '软垫')):
                 row.operator("fluxsim.demo", text=label, icon='ADD').kind = k
-            ui.operator("fluxsim.demo", text="创建布料 × FEM 互撞示例", icon='ADD').kind = 'PAIR'
+            r = ui.row(align=True)
+            r.operator("fluxsim.demo", text="布料 × FEM", icon='ADD').kind = 'PAIR'
+            r.operator("fluxsim.demo", text="撕裂", icon='ADD').kind = 'TEAR'
         if not obj:
             ui.label(text="选择网格，或创建上方示例", icon='INFO')
             return
@@ -279,6 +313,9 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             if b.solver.volume:
                 v = b.solver.volume
                 box.label(text=f"{v.kernel.name}  ·  {len(v.grid.tets):,} 四面体", icon='CHECKMARK')
+            if b.solver.seam:
+                seam = b.solver.seam
+                box.label(text=f"已断 {seam.count} / {len(seam.sources)}   ·   拉开比 {seam.peak:.3f}")
             if live.simulation.device:
                 box.label(text="接触 · " + live.simulation.device.upper())
             r = box.row(align=True)
@@ -306,9 +343,15 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
                 r = box.row(align=True)
                 r.operator('fluxsim.assign', text="写入固定组").target = 'PIN'
                 r.operator('fluxsim.assign', text="写入软硬组").target = 'HARD'
+                if s.mode == 'CLOTH':
+                    r = box.row(align=True)
+                    r.operator('fluxsim.mark', text="标记可撕边")
+                    r.operator('fluxsim.mark', text="清除所选标记").clear = True
             else:
                 ui.label(text="预览需切回物体模式")
-        ui.row().prop(s, 'mode', expand=True)
+        modes = ui.row()
+        modes.enabled = not (live.current and live.current.solver.seam)
+        modes.prop(s, 'mode', expand=True)
         r = ui.row(align=True)
         for ident, preset in PRESETS.items():
             if preset[1] == s.mode:
@@ -328,6 +371,16 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
                     ui.label(text="本机将使用 " + actual, icon='INFO')
         ui.prop(p, 'sync')
         ui.prop(s, 'self_collision')
+        if s.mode == 'CLOTH':
+            r = ui.row()
+            r.enabled = not live.bodies
+            r.prop(s, 'tearing')
+            if s.tearing:
+                box = ui.box()
+                box.prop(s, 'tear_threshold')
+                box.prop(s, 'tear_delay')
+                if not live.bodies:
+                    box.label(text="编辑模式下选边，再标记可撕边")
         ui.prop(p, 'mutual')
         if p.mutual and not live.bodies:
             ui.label(text="多选模拟网格，点「全部所选」")
@@ -410,5 +463,5 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             box.operator("fluxsim.bake", text="仅烘焙当前网格")
 
 
-CLASSES = (FLUXSIM_OT_Start, FLUXSIM_OT_Control, FLUXSIM_OT_Preset, FLUXSIM_OT_Assign,
+CLASSES = (FLUXSIM_OT_Start, FLUXSIM_OT_Control, FLUXSIM_OT_Preset, FLUXSIM_OT_Assign, FLUXSIM_OT_Mark,
            FLUXSIM_OT_Demo, FLUXSIM_OT_Bake, FLUXSIM_OT_Baked, FLUXSIM_PT_Main)

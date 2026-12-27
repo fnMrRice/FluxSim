@@ -26,6 +26,7 @@ class Solver:
         self.x = np.array(start, np.float32, order='C', copy=True)
         self.initial = self.x.copy()
         self.volume = None
+        self.seam = None
         self.vel = np.zeros_like(self.x)
         self.target = self.x.copy()
         pairs = np.ascontiguousarray(np.concatenate(constraints), np.int32)
@@ -99,6 +100,8 @@ class Solver:
         self.vel.fill(0.)
         if self.volume is not None:
             self.volume.reset(self)
+        if self.seam is not None:
+            self.seam.reset()
 
     def integrate(self, s, target, dt, acceleration, contact, steps):
         """Yield predicted positions before velocity reconstruction for coupled contacts."""
@@ -140,6 +143,8 @@ class Solver:
             if contact is not None:
                 contact.project(x, old, self.free, s.friction)
             yield old
+            if self.seam is not None:
+                self.seam.project(x, self.mobility, s, h)
             np.subtract(x, old, out=vel)
             vel /= h
         if not (np.isfinite(x).all() and np.isfinite(vel).all()):

@@ -86,6 +86,12 @@ class FLUXSIM_PG_Settings(bpy.types.PropertyGroup):
                               description="软硬组权重 0 的局部刚度倍率")
     hard_scale: FloatProperty(name="硬端倍率", default=2., min=1., max=10)
     paint_weight: FloatProperty(name="赋值", min=0., max=1., default=1.)
+    tearing: BoolProperty(name="沿标记边撕裂", default=False,
+                          description="在编辑模式标记可撕边，停止预览后可重新设置")
+    tear_threshold: FloatProperty(name="断裂阈值", default=.15, min=.001, soft_max=1., max=50.,
+                                  precision=3, description="单个子步中缝口分离量与局部平均边长的比值")
+    tear_delay: FloatProperty(name="持续时间 (秒)", default=.008, min=0., max=5., soft_max=.1,
+                              precision=4, description="连续超出阈值多长时间后断开，0 表示瞬时断裂")
     follow_hz: FloatProperty(name="回弹频率 (Hz)", description="对变形后目标的回弹，0 表示仅由固定组牵引",
                              min=0., max=40., soft_max=12., default=0.)
     damping: FloatProperty(name="阻尼 (1/s)", description="速度衰减率，增大可减少振荡",
