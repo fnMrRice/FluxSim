@@ -41,6 +41,24 @@ def _tail(md):
             (md.type == 'NODES' and md.node_group and md.node_group.get('_fluxsim_round')))
 
 
+def use_rest_frame(obj):
+    """An active native soft body is a moving base, not a prerecorded contact."""
+    own = cache_modifier(obj)
+    reference = False
+    for md in obj.modifiers:
+        if md == own or not md.show_viewport:
+            continue
+        if md.type == 'MESH_CACHE':
+            reference = True
+        elif md.type == 'SOFT_BODY':
+            if md.persistent_uid != obj.fluxsim_skin.soft_uid:
+                raise ValueError("请先接入当前原生软体层")
+            if md.point_cache.is_baking:
+                raise ValueError("请等待原生软体烘焙完成")
+            return False
+    return reference
+
+
 def attach(obj, path, start, info=None):
     """Finish configuration before replacing the previous reference."""
     old = cache_modifier(obj)
@@ -133,8 +151,7 @@ def sample(context, obj, start, frames, dst, unit, weight, islands, scale):
         raise ValueError("请使用独立的物体控制牵引")
     if s.collider and s.handle:
         raise ValueError("接触网格与牵引物体请仅指定一个")
-    reference = any(md.type == 'MESH_CACHE' and md != old and md.show_viewport
-                    for md in obj.modifiers)
+    reference = use_rest_frame(obj)
     if reference and not s.collider:
         raise ValueError("已有网格缓存，请指定接触网格以重算局部区域")
     if s.collider:

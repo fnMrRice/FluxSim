@@ -4,6 +4,7 @@ import os
 import bpy
 from . import live, tissue_cache
 from .skin import cache_modifier, conflict
+from .physics import modifier
 
 
 def active_mesh(context):
@@ -35,6 +36,20 @@ def section(layout, key, title, closed=True):
         body.use_property_split = True
         body.use_property_decorate = False
     return body
+
+
+def draw_soft_layer(layout, obj):
+    md = modifier(obj, 'SOFT_BODY')
+    if not md:
+        layout.operator("fluxsim.soft_layer_add", icon='MOD_SOFT')
+    elif md.persistent_uid != obj.fluxsim_skin.soft_uid:
+        layout.operator("fluxsim.soft_layer_add", text="接入现有软体", icon='MOD_SOFT')
+    else:
+        row = layout.row(align=True)
+        row.label(text="原生软体层", icon='MOD_SOFT')
+        row.prop(md, 'show_viewport', text="")
+        row.prop(md, 'show_render', text="")
+        layout.label(text="完整参数见「软体」面板")
 
 
 def draw_region(layout, context, obj, s):
@@ -140,8 +155,13 @@ class FLUXSIM_PT_Tissue(bpy.types.Panel):
             return
         s = obj.fluxsim_skin
         draw_playback(ui, context, obj)
+        draw_soft_layer(ui, obj)
         if any(m.type == 'MESH_CACHE' and m != cache_modifier(obj) for m in obj.modifiers):
-            ui.label(text="已有缓存：选区以场景首帧为参考", icon='INFO')
+            soft = modifier(obj, 'SOFT_BODY')
+            if soft and soft.show_viewport:
+                ui.label(text="使用软体与已有缓存的求值结果", icon='INFO')
+            else:
+                ui.label(text="已有缓存：选区以场景首帧为参考", icon='INFO')
         draw_region(ui, context, obj, s)
         body = section(ui, "contact", "接触", closed=False)
         if body:

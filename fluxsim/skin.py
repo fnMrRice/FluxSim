@@ -4,9 +4,9 @@ import bpy
 from bpy.props import (BoolProperty, EnumProperty, FloatProperty, IntProperty,
                        PointerProperty, StringProperty)
 
-from .physics import mesh_ready
+from .physics import mesh_ready, modifier
 from . import live
-from .tissue_cache import attach, bake, cache_modifier, load_header
+from .tissue_cache import attach, bake, cache_modifier, load_header, _tail
 
 
 def disk_visibility(obj, enabled):
@@ -38,6 +38,7 @@ def sync_visibility(unloading=False):
 
 class FLUXSIM_PG_Tissue(bpy.types.PropertyGroup):
     enabled: BoolProperty(default=False, options=set())
+    soft_uid: IntProperty(options={'HIDDEN'})
     playback_mode: EnumProperty(
         name="播放方式", default='MEMORY', options=set(), update=change_mode,
         items=[('LIVE', "实时解算", "播放时逐帧计算，适合调试参数"),
@@ -85,7 +86,7 @@ class FLUXSIM_PG_Tissue(bpy.types.PropertyGroup):
 
 
 def conflict(obj):
-    return any(md.type in {'SOFT_BODY', 'CLOTH', 'MESH_SEQUENCE_CACHE'} for md in obj.modifiers)
+    return any(md.type in {'CLOTH', 'MESH_SEQUENCE_CACHE'} for md in obj.modifiers)
 
 
 class FLUXSIM_OT_EnableTissue(bpy.types.Operator):
@@ -101,9 +102,11 @@ class FLUXSIM_OT_EnableTissue(bpy.types.Operator):
     def execute(self, context):
         obj = context.active_object
         if conflict(obj):
-            self.report({'WARNING'}, "请选择未添加软体、布料或序列缓存的源网格")
+            self.report({'WARNING'}, "请选择未添加布料或序列缓存的源网格")
             return {'CANCELLED'}
         s = obj.fluxsim_skin
+        existing = modifier(obj, 'SOFT_BODY')
+        s.soft_uid = existing.persistent_uid if existing else 0
         s.enabled = True
         if not s.cache_name:
             s.cache_name = bpy.path.clean_name(obj.name)
@@ -117,6 +120,43 @@ class TissueOperator:
         return not live.status() and mesh_ready(context) and context.active_object.fluxsim_skin.enabled
 
 
+class FLUXSIM_OT_SoftLayerAdd(TissueOperator, bpy.types.Operator):
+    bl_idname = 'fluxsim.soft_layer_add'
+    bl_label = "添加原生软体层"
+    bl_description = "让 Blender 软体先解算，XPBD + FEM 再处理局部区域；保留已有软体参数"
+    bl_options = {'UNDO'}
+
+    def execute(self, context):
+        obj = context.active_object
+        if conflict(obj) or context.screen.is_animation_playing:
+            self.report({'WARNING'}, "请暂停播放，并选择未添加布料或序列缓存的网格")
+            return {'CANCELLED'}
+        md = modifier(obj, 'SOFT_BODY')
+        if not md:
+            stack, cache = obj.modifiers, cache_modifier(obj)
+            idx = len(stack)
+            while idx and (stack[idx-1] == cache or _tail(stack[idx-1])):
+                idx -= 1
+            md = stack.new("软组织 · 原生软体", 'SOFT_BODY')
+            if not md:
+                self.report({'WARNING'}, "请检查网格是否允许添加软体")
+                return {'CANCELLED'}
+            try:
+                # Blender can insert Soft Body before topology-changing modifiers
+                # automatically. Never move a different modifier in its place.
+                pos = stack.find(md.name)
+                if pos > idx:
+                    stack.move(pos, idx)
+                md.point_cache.frame_end = context.scene.frame_end
+                md.point_cache.frame_start = context.scene.frame_start
+            except Exception:
+                stack.remove(md)
+                raise
+        obj.fluxsim_skin.soft_uid = md.persistent_uid
+        self.report({'INFO'}, "在「软体」面板调整参数，修改后请重新生成软组织缓存")
+        return {'FINISHED'}
+
+
 class FLUXSIM_OT_DisableTissue(TissueOperator, bpy.types.Operator):
     bl_idname = 'fluxsim.skin_disable'
     bl_label = "移除软组织"
@@ -127,6 +167,7 @@ class FLUXSIM_OT_DisableTissue(TissueOperator, bpy.types.Operator):
         obj = context.active_object
         if cache_modifier(obj):
             unlink(obj)
+        obj.fluxsim_skin.soft_uid = 0
         obj.fluxsim_skin.enabled = False
         return {'FINISHED'}
 
@@ -245,6 +286,6 @@ class FLUXSIM_OT_BakeTissue(TissueOperator, bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES = (FLUXSIM_PG_Tissue, FLUXSIM_OT_EnableTissue, FLUXSIM_OT_DisableTissue,
+CLASSES = (FLUXSIM_PG_Tissue, FLUXSIM_OT_EnableTissue, FLUXSIM_OT_SoftLayerAdd, FLUXSIM_OT_DisableTissue,
            FLUXSIM_OT_TissueRegion, FLUXSIM_OT_UnlinkTissue, FLUXSIM_OT_LoadTissue,
            FLUXSIM_OT_BakeTissue)

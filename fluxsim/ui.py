@@ -3,7 +3,7 @@ import bpy
 from . import live
 from .physics import KINDS, modifier, cache_locked, mesh_ready
 from .skin import conflict
-from .tissue_ui import draw_playback
+from .tissue_ui import draw_playback, draw_soft_layer
 
 
 class FLUXSIM_OT_Properties(bpy.types.Operator):
@@ -72,22 +72,6 @@ def draw_cloth(box, obj, md):
     box.prop(md.collision_settings, 'use_self_collision', text="自碰撞")
 
 
-def draw_skin(box, obj, md):
-    s = md.settings
-    box.label(text="编辑模式选点，设置局部柔软度", icon='GROUP_VERTEX')
-    box.prop(s, 'use_goal', text="跟随动画")
-    if s.use_goal:
-        box.prop_search(s, 'vertex_group_goal', obj, 'vertex_groups', text="跟随组")
-        box.prop(s, 'goal_default', text="默认跟随", slider=True)
-        box.prop(s, 'goal_spring', text="回弹刚度")
-        box.prop(s, 'goal_friction', text="跟随阻尼")
-    box.prop(s, 'use_edges', text="边弹簧")
-    if s.use_edges:
-        box.prop(s, 'pull', text="抗拉伸")
-        box.prop(s, 'push', text="抗压缩")
-        box.prop(s, 'damping', text="弹簧阻尼")
-
-
 class FLUXSIM_PT_Main(bpy.types.Panel):
     bl_label = "FluxSim · 物理"
     bl_idname = "FLUXSIM_PT_main"
@@ -130,7 +114,7 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
         if obj.fluxsim_skin.enabled:
             ui.label(text="软组织 · XPBD + FEM", icon='MOD_SOFT')
             draw_playback(ui, context, obj, compact=True)
-            ui.label(text="在物理属性调整参数和缓存")
+            draw_soft_layer(ui, obj)
         elif not has_sim and not conflict(obj):
             ui.operator("fluxsim.skin_enable", text="软组织 · XPBD + FEM", icon='MOD_SOFT')
             if not modifier(obj, 'MESH_CACHE'):
@@ -140,6 +124,8 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
         elif not has_sim:
             ui.label(text="缓存回放中，模拟请选择源网格", icon='INFO')
         else:
+            if modifier(obj, 'SOFT_BODY') and not conflict(obj):
+                ui.operator("fluxsim.skin_enable", text="接入软组织 · XPBD + FEM", icon='MOD_SOFT')
             row = ui.row(align=True)
             row.operator("screen.frame_jump", text="回到首帧", icon='REW').end = False
             playing = context.screen.is_animation_playing
@@ -154,11 +140,15 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             if kind == 'COLLISION':
                 ui.prop(obj.collision, 'use', text="作为碰撞体")
                 continue
+            if kind == 'SOFT_BODY':
+                # The complete Blender panels follow this panel in the sidebar.
+                loop_controls(ui, md)
+                continue
             box = ui.box()
-            box.label(text=title + (" · Soft Body" if kind == 'SOFT_BODY' else " · Cloth"))
+            box.label(text=title + " · Cloth")
             col = box.column()
             col.enabled = not cache_locked(md.point_cache)
-            (draw_cloth if kind == 'CLOTH' else draw_skin)(col, obj, md)
+            draw_cloth(col, obj, md)
             draw_cache(ui, md)
         ui.separator()
         ui.label(text="编辑模式选点可圆润曲面", icon='EDITMODE_HLT')

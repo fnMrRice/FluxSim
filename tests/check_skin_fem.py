@@ -58,7 +58,7 @@ def run(folder):
     scene.frame_set(start)
     bpy.ops.mesh.primitive_grid_add(x_subdivisions=12, y_subdivisions=12, size=.24)
     obj = ctx.active_object
-    soft = obj.modifiers.new("Conflict", 'SOFT_BODY')
+    soft = obj.modifiers.new("Conflict", 'CLOTH')
     assert not api.skin_enable.poll() or api.skin_enable() == {'CANCELLED'}
     assert not obj.fluxsim_skin.enabled and list(obj.modifiers) == [soft]
     obj.modifiers.remove(soft)

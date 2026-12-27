@@ -46,7 +46,7 @@ class Preview:
         self.ms = 0.
         if source.hide_get() or not source.visible_get():
             raise ValueError("请先显示源网格")
-        if any(m.type in {'SOFT_BODY', 'CLOTH', 'MESH_SEQUENCE_CACHE'} for m in source.modifiers):
+        if any(m.type in {'CLOTH', 'MESH_SEQUENCE_CACHE'} for m in source.modifiers):
             raise ValueError("请选择未叠加其他模拟的源网格")
 
     def prepare(self, context):
@@ -146,9 +146,7 @@ class LivePreview(Preview):
             self.rigidity = np.clip(1.+w*(s.hardness-1.), .1, 4.)
         self.params = tissue_cache.parameters(self.scene, s)
         self.margin, self.pressure = s.margin, s.pressure
-        own = tissue_cache.cache_modifier(source)
-        self.reference = any(m.type == 'MESH_CACHE' and m != own and m.show_viewport
-                             for m in source.modifiers)
+        self.reference = tissue_cache.use_rest_frame(source)
         if self.reference and not self.collider:
             raise ValueError("已有网格缓存，请指定接触网格以重算局部区域")
         self.rest = None

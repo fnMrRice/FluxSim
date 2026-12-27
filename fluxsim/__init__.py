@@ -1,8 +1,9 @@
 """FluxSim: native physics, volumetric tissue and opt-in contact preview."""
 import bpy
-from . import live, physics, rounding, skin, tissue, tissue_ui, ui
+from . import live, physics, rounding, skin, soft_panels, tissue, tissue_ui, ui
 
-CLASSES = (*physics.CLASSES, *rounding.CLASSES, *skin.CLASSES, *live.CLASSES, *tissue_ui.CLASSES, *ui.CLASSES)
+CLASSES = (*physics.CLASSES, *rounding.CLASSES, *skin.CLASSES, *live.CLASSES,
+           *tissue_ui.CLASSES, *ui.CLASSES, *soft_panels.CLASSES)
 
 
 def register():
