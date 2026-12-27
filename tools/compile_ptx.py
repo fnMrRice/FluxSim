@@ -13,6 +13,10 @@ if not args:
     raise SystemExit('Usage: python tools/compile_ptx.py <path to nvrtc64_130_0.dll>')
 path = Path(args[0]).resolve(strict=True)
 with os.add_dll_directory(str(path.parent)):
+    # The isolated Blender Python can suppress the DLL search locations
+    # NVRTC uses to locate its matching companion library.
+    companion = path.with_name("nvrtc-builtins64_" + path.stem.split("_")[1] + ".dll")
+    builtins = C.CDLL(str(companion)) if companion.is_file() else None
     lib = C.CDLL(str(path))
     code = b'\n'.join((source/h).read_bytes() for h in ['common.h','edges.h','volume.h','contact.h'])
     prog = C.c_void_p()
