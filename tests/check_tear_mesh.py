@@ -99,19 +99,29 @@ def check_attributes(m, src, ids):
                                   [src.vertices[i].co[:] for i in ids])
 
 
-def check(lines, copies, islands):
-    src = grid(lines)
+def check(lines, copies, islands, *, automatic=False, marker='BOOLEAN'):
+    src = grid(lines, marker=marker)
     decorate(src)
     frozen = snapshot(src)
     expected = None
     for _ in range(3):
         m = src.copy()
         try:
-            ids = tear_mesh.split(m)
+            ids = tear_mesh.split(m, all_internal=True) if automatic else tear_mesh.split(m)
             assert ids.dtype == np.int32 and ids.flags.c_contiguous
             np.testing.assert_array_equal(ids, [*range(25), *copies])
             assert components(m) == islands
             check_attributes(m, src, ids)
+            if automatic:
+                # One unique output ID per corner; each source's first face
+                # keeps that source ID. Later faces receive ascending new IDs.
+                assert len(m.vertices) == len(m.edges) == len(src.loops)
+                corners = [loop.vertex_index for loop in m.loops]
+                assert sorted(corners) == list(range(len(src.loops)))
+                np.testing.assert_array_equal(ids[corners], [l.vertex_index for l in src.loops])
+                for i in range(len(src.vertices)):
+                    assert [j for j in corners if ids[j] == i] == np.flatnonzero(ids == i).tolist()
+                assert (m.attributes.get(tear_mesh.MARK) is None) == (marker is None)
             topology = snapshot(m)
             if expected is not None:
                 assert expected == topology
@@ -125,10 +135,10 @@ def check(lines, copies, islands):
         bpy.data.materials.remove(mat)
 
 
-def reject(mesh):
+def reject(mesh, *, automatic=False):
     frozen = snapshot(mesh)
     try:
-        tear_mesh.split(mesh)
+        tear_mesh.split(mesh, all_internal=automatic)
     except ValueError:
         assert snapshot(mesh) == frozen
     else:
@@ -148,6 +158,11 @@ def main():
     check({(2, 7)}, [2], 1)
     check(vertical | right, [2, 7, 12, 12, 13, 14, 17, 22], 3)
     check(vertical | left | right, [2, 7, 10, 11, 12, 12, 12, 13, 14, 17, 22], 4)
+    # Grid corners belong to one face each, sides to two, interiors to four.
+    extras = [i for i in range(25) for _ in range(
+        (1 if i%5 in (0, 4) else 2) * (1 if i//5 in (0, 4) else 2) - 1)]
+    for marker in (None, 'BOOLEAN', 'INT'):
+        check(vertical, extras, 16, automatic=True, marker=marker)
     reject(grid(vertical, marker=None))
     reject(grid(vertical, marker='INT'))
     reject(grid(set()))
@@ -156,14 +171,23 @@ def main():
     bad = grid(vertical)
     bad.vertices[7].co = bad.vertices[12].co
     reject(bad)
+    degenerate = grid(set(), marker=None)
+    degenerate.vertices[0].co = degenerate.vertices[1].co
+    reject(degenerate, automatic=True)
+    shared = bpy.data.meshes.new('NonManifold')
+    shared.from_pydata([(0,0,0), (1,0,0), (0,1,0), (0,-1,0), (0,0,1)], [],
+                       [(0,1,2), (1,0,3), (0,1,4)])
+    shared.update()
+    reject(shared, automatic=True)
     initial_limit = tear_mesh._LIMIT
     try:
         tear_mesh._LIMIT = 29
         reject(grid(vertical))
+        reject(grid(set(), marker=None), automatic=True)
     finally:
         tear_mesh._LIMIT = initial_limit
     assert counts == (len(bpy.data.meshes), len(bpy.data.materials), len(bpy.data.objects))
-    print('TEAR_MESH_OK seams=6 repeats=3 rejects=7 UV materials normals attributes originals')
+    print('TEAR_MESH_OK seams=6 automatic=3 repeats=3 rejects=10 UV materials normals attributes originals')
 
 
 if __name__ == '__main__':

@@ -1,4 +1,4 @@
-"""Deterministically pre-split marked seams on disposable simulation meshes."""
+"""Deterministically pre-split marked or all interior seams on simulation copies."""
 import math
 import bmesh
 import numpy as np
@@ -9,16 +9,21 @@ _LIMIT = 250000
 
 def _plan(bm, mark):
     cuts = []
-    degree = {}
+    # Automatic tearing must also validate corners incident only to boundaries.
+    degree = {} if mark is not None else dict.fromkeys(bm.verts, 0)
     for edge in bm.edges:
-        if not edge[mark] or edge.is_boundary:
+        if edge.is_boundary or (mark is not None and not edge[mark]):
             continue
         if not edge.is_manifold:
+            if mark is None:
+                raise ValueError("自动撕裂需要流形布料，请先清理游离边和非流形边")
             raise ValueError("请仅在两侧各有一个面的边上标记撕裂线")
         cuts.append(edge)
         for v in edge.verts:
             degree[v] = degree.get(v, 0) + 1
     if not cuts:
+        if mark is None:
+            raise ValueError("布料没有可撕裂的内部边，请增加细分")
         raise ValueError("请先在布料内部标记撕裂线")
 
     # Cutting k spokes in a closed fan gives k sectors. At a boundary
@@ -72,15 +77,16 @@ def _canonical(seq, field, repeats, original_count):
     seq.index_update()
 
 
-def split(mesh):
-    """Split a private, editable Mesh copy; return new-to-source vertex IDs."""
+def split(mesh, *, all_internal=False):
+    """Split a private Mesh copy. Automatic mode gives each face corner a vertex."""
     if (mesh.is_editmode or mesh.is_evaluated or mesh.library or mesh.users > 1
             or mesh.shape_keys):
         raise ValueError("请在独立的求值网格副本上构建撕裂拓扑")
-    attr = mesh.attributes.get(MARK)
-    if attr is None or attr.domain != 'EDGE' or attr.data_type != 'BOOLEAN':
-        raise ValueError("请先在编辑模式标记撕裂线（边属性 flux_tear）")
-    if len(mesh.vertices) > _LIMIT:
+    if not all_internal:
+        attr = mesh.attributes.get(MARK)
+        if attr is None or attr.domain != 'EDGE' or attr.data_type != 'BOOLEAN':
+            raise ValueError("请先在编辑模式标记撕裂线（边属性 flux_tear）")
+    if len(mesh.vertices) > _LIMIT or (all_internal and len(mesh.loops) > _LIMIT):
         raise ValueError("布料超过 25 万顶点，请先降低细分")
     bm = bmesh.new()
     try:
@@ -88,8 +94,8 @@ def split(mesh):
         # Adding a custom layer can invalidate cached BMesh element handles.
         vertex_id = _label(bm.verts)
         edge_id = _label(bm.edges)
-        mark = bm.edges.layers.bool.get(MARK)
-        if mark is None:
+        mark = None if all_internal else bm.edges.layers.bool.get(MARK)
+        if not all_internal and mark is None:
             raise ValueError("请刷新布料的撕裂线标记")
         edges, repeats = _plan(bm, mark)
         duplicated_edges = {e.index: 1 for e in edges}
@@ -100,6 +106,8 @@ def split(mesh):
             normals = np.empty((len(mesh.loops), 3), np.float32)
             mesh.corner_normals.foreach_get("vector", normals.ravel())
         bmesh.ops.split_edges(bm, edges=edges)
+        if all_internal and len(bm.verts) != len(mesh.loops):
+            raise ValueError("自动撕裂遇到异常面角，请先清理布料拓扑")
         bm.faces.index_update()
         _canonical(bm.verts, vertex_id, repeats, len(mesh.vertices))
         _canonical(bm.edges, edge_id, duplicated_edges, len(mesh.edges))
