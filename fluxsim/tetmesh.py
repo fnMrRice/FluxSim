@@ -159,8 +159,9 @@ def _embed(x, cells, corners, shape):
         host[missing] = np.fromiter((tree.find(p)[1] for p in x[missing] - .5),
                                     dtype=np.int32, count=int(missing.sum()))
     # Ordered fractional coordinates select the tetrahedron incident to
-    # (0,0,0) and (1,1,1). Bound extrapolation on under-resolved features.
-    frac = np.clip(x - cells[host], -.65, 1.65)
+    # (0,0,0) and (1,1,1). Allow one full cell of extrapolation to cover
+    # sharp tips, but still bound the response of under-resolved features.
+    frac = np.clip(x - cells[host], -1., 2.)
     order = np.argsort(-frac, axis=1)
     a, b, c = np.take_along_axis(frac, order, axis=1).T
     steps = np.array([4, 2, 1])[order]

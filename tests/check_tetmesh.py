@@ -69,6 +69,11 @@ def main():
         else:
             raise AssertionError("Invalid volume accepted")
 
+    # The outer tips of this simplex lie one cell beyond the last solid cell.
+    simplex = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], np.float32)
+    faces = np.array([[0, 1, 2], [1, 2, 3], [3, 1, 0], [3, 0, 2]], np.int32)
+    check(simplex, faces, 10)
+
     bpy.ops.mesh.primitive_torus_add(major_segments=48, minor_segments=24,
                                     major_radius=1., minor_radius=.31)
     ring, volume = check(*surface(), 18)
