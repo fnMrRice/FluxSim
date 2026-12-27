@@ -1,9 +1,9 @@
-"""3D View sidebar: edit native RNA rather than copying it to plugin preferences."""
+"""3D View sidebar for FluxSim tissue and independent Blender simulations."""
 import bpy
 from . import live
 from .physics import KINDS, modifier, cache_locked, mesh_ready
 from .skin import conflict
-from .tissue_ui import draw_playback, draw_soft_layer
+from .tissue_ui import draw_tissue
 
 
 class FLUXSIM_OT_Properties(bpy.types.Operator):
@@ -72,6 +72,24 @@ def draw_cloth(box, obj, md):
     box.prop(md.collision_settings, 'use_self_collision', text="自碰撞")
 
 
+def draw_native(layout, obj):
+    for kind, title, _ in KINDS:
+        md = modifier(obj, kind)
+        if kind == 'COLLISION':
+            if md:
+                layout.prop(obj.collision, 'use', text="作为碰撞体")
+            else:
+                layout.operator("fluxsim.add_physics", text="添加碰撞体", icon='MOD_PHYSICS').kind = kind
+        elif md:
+            if kind == 'CLOTH':
+                box = layout.box()
+                box.label(text=title + " · Cloth")
+                col = box.column()
+                col.enabled = not cache_locked(md.point_cache)
+                draw_cloth(col, obj, md)
+            draw_cache(layout, md)
+
+
 class FLUXSIM_PT_Main(bpy.types.Panel):
     bl_label = "FluxSim · 物理"
     bl_idname = "FLUXSIM_PT_main"
@@ -113,8 +131,7 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
         has_sim = any(m.type in {'CLOTH', 'SOFT_BODY'} for m in obj.modifiers)
         if obj.fluxsim_skin.enabled:
             ui.label(text="软组织 · XPBD + FEM", icon='MOD_SOFT')
-            draw_playback(ui, context, obj, compact=True)
-            draw_soft_layer(ui, obj)
+            draw_tissue(ui, context, obj)
         elif not has_sim and not conflict(obj):
             ui.operator("fluxsim.skin_enable", text="软组织 · XPBD + FEM", icon='MOD_SOFT')
             if not modifier(obj, 'MESH_CACHE'):
@@ -124,32 +141,13 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
         elif not has_sim:
             ui.label(text="缓存回放中，模拟请选择源网格", icon='INFO')
         else:
-            if modifier(obj, 'SOFT_BODY') and not conflict(obj):
-                ui.operator("fluxsim.skin_enable", text="接入软组织 · XPBD + FEM", icon='MOD_SOFT')
             row = ui.row(align=True)
             row.operator("screen.frame_jump", text="回到首帧", icon='REW').end = False
             playing = context.screen.is_animation_playing
             row.operator("screen.animation_play", text="暂停" if playing else "播放",
                          icon='PAUSE' if playing else 'PLAY')
-        for kind, title, _ in KINDS:
-            md = modifier(obj, kind)
-            if not md:
-                if kind == 'COLLISION':
-                    ui.operator("fluxsim.add_physics", text="添加碰撞体", icon='MOD_PHYSICS').kind = kind
-                continue
-            if kind == 'COLLISION':
-                ui.prop(obj.collision, 'use', text="作为碰撞体")
-                continue
-            if kind == 'SOFT_BODY':
-                # The complete Blender panels follow this panel in the sidebar.
-                loop_controls(ui, md)
-                continue
-            box = ui.box()
-            box.label(text=title + " · Cloth")
-            col = box.column()
-            col.enabled = not cache_locked(md.point_cache)
-            draw_cloth(col, obj, md)
-            draw_cache(ui, md)
+        if not obj.fluxsim_skin.enabled:
+            draw_native(ui, obj)
         ui.separator()
         ui.label(text="编辑模式选点可圆润曲面", icon='EDITMODE_HLT')
         for md in obj.modifiers:

@@ -1,10 +1,10 @@
-"""Soft-tissue controls in Blender's Physics properties."""
+"""One XPBD + FEM form for both Physics Properties and the 3D View sidebar."""
 import os
 
 import bpy
 from . import live, tissue_cache
+from .controls import FIELD_GROUPS
 from .skin import cache_modifier, conflict
-from .physics import modifier
 
 
 def active_mesh(context):
@@ -29,8 +29,11 @@ def draw_skin_button(self, context):
         self.layout.label(text="请选源网格", icon='INFO')
 
 
-def section(layout, key, title, closed=True):
+def section(layout, key, title, closed=True, toggle=None):
     header, body = layout.panel("fluxsim_tissue_" + key, default_closed=closed)
+    if toggle:
+        header.use_property_split = False
+        header.prop(*toggle, text="")
     header.label(text=title)
     if body:
         body.use_property_split = True
@@ -38,22 +41,12 @@ def section(layout, key, title, closed=True):
     return body
 
 
-def draw_soft_layer(layout, obj):
-    md = modifier(obj, 'SOFT_BODY')
-    if not md:
-        layout.operator("fluxsim.soft_layer_add", icon='MOD_SOFT')
-    elif md.persistent_uid != obj.fluxsim_skin.soft_uid:
-        layout.operator("fluxsim.soft_layer_add", text="接入现有软体", icon='MOD_SOFT')
-    else:
-        row = layout.row(align=True)
-        row.label(text="原生软体层", icon='MOD_SOFT')
-        row.prop(md, 'show_viewport', text="")
-        row.prop(md, 'show_render', text="")
-        layout.label(text="完整参数见「软体」面板")
+def flow(layout):
+    return layout.grid_flow(row_major=True, columns=0, even_columns=True, align=True)
 
 
 def draw_region(layout, context, obj, s):
-    body = section(layout, "region", "模拟区域", closed=False)
+    body = section(layout, "region", "模拟区域", closed=bool(obj.vertex_groups.get(s.group_name)))
     if not body:
         return
     body.prop_search(s, 'group_name', obj, 'vertex_groups', text="权重组")
@@ -67,7 +60,7 @@ def draw_region(layout, context, obj, s):
     row.prop(s, 'hardness', text="硬度倍率")
 
 
-def draw_playback(layout, context, obj, *, compact=False):
+def draw_playback(layout, context, obj):
     s = obj.fluxsim_skin
     live.draw_modes(layout, s)
     md = cache_modifier(obj)
@@ -75,7 +68,7 @@ def draw_playback(layout, context, obj, *, compact=False):
     if s.playback_mode != 'DISK':
         if md and md.show_render:
             layout.label(text="渲染仍使用已链接的硬盘缓存", icon='INFO')
-        elif not compact:
+        else:
             layout.label(text="视口预览，渲染用硬盘缓存", icon='INFO')
     if s.playback_mode == 'LIVE':
         layout.operator("fluxsim.live_start", icon='PLAY')
@@ -98,11 +91,15 @@ def draw_playback(layout, context, obj, *, compact=False):
             warning.alert = True
             warning.label(text="缓存缺失，请重新载入或烘焙", icon='ERROR')
         layout.operator("fluxsim.fem_bake", text="重新烘焙" if md else "烘焙到硬盘", icon='REC')
-    if compact:
+
+
+def draw_cache(layout, context, obj, s):
+    if s.playback_mode == 'LIVE':
         return
-    body = section(layout, "cache", "缓存", closed=False)
+    body = section(layout, "cache", "缓存")
     if not body:
         return
+    scene = context.scene
     body.prop(s, 'scene_range', text=f"使用场景范围  {scene.frame_start} – {scene.frame_end}")
     if not s.scene_range:
         frames = body.column(align=True)
@@ -114,6 +111,7 @@ def draw_playback(layout, context, obj, *, compact=False):
         return
     body.prop(s, 'directory', text="保存目录")
     body.prop(s, 'cache_name', text="缓存名称")
+    md = cache_modifier(obj)
     actions = body.column(align=True)
     actions.enabled = context.mode == 'OBJECT'
     row = actions.row(align=True)
@@ -139,6 +137,171 @@ def draw_playback(layout, context, obj, *, compact=False):
     body.prop(md, 'factor', text="混合权重", slider=True)
 
 
+def draw_goal(layout, obj, s):
+    body = section(layout, "goal", "目标", toggle=(s, 'use_goal'))
+    if not body:
+        return
+    body.active = s.use_goal
+    body.prop_search(s, 'vertex_group_goal', obj, 'vertex_groups', text="顶点组")
+    sub = section(body, "goal_settings", "设置")
+    if sub:
+        grid = flow(sub)
+        grid.column().prop(s, 'goal_spring')
+        grid.column().prop(s, 'goal_friction')
+    sub = section(body, "goal_strengths", "强度")
+    if sub:
+        grid = flow(sub)
+        default = grid.column()
+        default.active = not s.vertex_group_goal
+        default.prop(s, 'goal_default')
+        col = grid.column(align=True)
+        col.alert = s.goal_max < s.goal_min
+        col.prop(s, 'goal_min')
+        col.prop(s, 'goal_max')
+
+
+def draw_edges(layout, obj, s):
+    body = section(layout, "edge", "边", toggle=(s, 'use_edges'))
+    if not body:
+        return
+    grid = flow(body)
+    grid.active = s.use_edges
+    col = grid.column()
+    col.prop_search(s, 'vertex_group_spring', obj, 'vertex_groups', text="弹簧")
+    col.separator()
+    col.prop(s, 'pull')
+    col.prop(s, 'push')
+    col = grid.column()
+    col.prop(s, 'damping')
+    col.prop(s, 'plastic')
+    col.prop(s, 'bend')
+    col.separator()
+    col.prop(s, 'spring_length')
+    # Contact sampling is independent of the optional XPBD edge springs.
+    col = body.column(align=True, heading="碰撞")
+    col.prop(s, 'use_edge_collision')
+    col.prop(s, 'use_face_collision')
+    sub = section(body, "aerodynamics", "空气动力学")
+    if sub:
+        sub.active = s.use_edges
+        sub.prop(s, 'aerodynamics_type')
+        sub.prop(s, 'aero')
+    sub = section(body, "stiffness", "硬度", toggle=(s, 'use_stiff_quads'))
+    if sub:
+        sub.active = s.use_edges and s.use_stiff_quads
+        sub.prop(s, 'shear')
+
+
+def draw_solver(layout, s):
+    body = section(layout, "solver", "解算器")
+    if not body:
+        return
+    body.prop(s, 'use_auto_step')
+    if s.use_auto_step:
+        col = body.column(align=True)
+        col.alert = s.step_max < s.step_min
+        col.prop(s, 'step_min')
+        col.prop(s, 'step_max')
+        body.prop(s, 'error_threshold')
+    else:
+        body.prop(s, 'substeps')
+    body.prop(s, 'iterations')
+    body.separator()
+    body.prop(s, 'resolution')
+    body.prop(s, 'layers')
+    sub = section(body, "diagnostics", "诊断")
+    if sub:
+        sub.prop(s, 'use_diagnose')
+        sub.prop(s, 'use_estimate_matrix')
+    sub = section(body, "helpers", "辅助器")
+    if sub:
+        sub.prop(s, 'choke')
+        row = sub.row()
+        row.active = s.use_auto_step
+        row.prop(s, 'fuzzy')
+
+
+def draw_fields(layout, scene, s):
+    body = section(layout, "field_weights", "力场权重")
+    if not body:
+        return
+    body.prop(s, 'field_collection')
+    if not scene.use_gravity or scene.gravity.length == 0.:
+        body.label(text="场景重力已关闭或为零", icon='INFO')
+    grid = flow(body)
+    for i, group in enumerate(FIELD_GROUPS):
+        col = grid.column()
+        if i == 0:
+            col.prop(s, 'gravity', text="重力", slider=True)
+        for key, _ in group:
+            col.prop(s, 'field_' + key, slider=True)
+
+
+def draw_tissue(layout, context, obj):
+    """Blender Soft Body's section order, with only FluxSim RNA and operators."""
+    if conflict(obj):
+        layout.label(text="请使用独立的软组织网格", icon='ERROR')
+        return
+    s = obj.fluxsim_skin
+    draw_playback(layout, context, obj)
+    if any(m.type == 'MESH_CACHE' and m != cache_modifier(obj) for m in obj.modifiers):
+        layout.label(text="已有缓存：选区以场景首帧为参考", icon='INFO')
+    col = layout.column()
+    col.use_property_split = True
+    col.prop(s, 'collision_collection')
+    if s.handle and (s.collider or s.collision_collection):
+        layout.label(text="接触和牵引请只选一种", icon='ERROR')
+    body = section(layout, "object", "物体")
+    if body:
+        grid = flow(body)
+        grid.column().prop(s, 'friction')
+        col = grid.column()
+        col.prop(s, 'mass')
+        col.prop_search(s, 'vertex_group_mass', obj, 'vertex_groups', text="控制点")
+    body = section(layout, "simulation", "模拟")
+    if body:
+        body.prop(s, 'time_scale', text="速率")
+        body.prop(s, 'inertia')
+    draw_cache(layout, context, obj, s)
+    draw_goal(layout, obj, s)
+    draw_edges(layout, obj, s)
+    body = section(layout, "self_collision", "自碰撞", toggle=(s, 'use_self_collision'))
+    if body:
+        body.active = s.use_self_collision
+        body.prop(s, 'collision_type')
+        manual = s.collision_type == 'MANUAL'
+        body.prop(s, 'ball_size', text="球尺寸 (m)" if manual else "球尺寸倍率")
+        body.prop(s, 'ball_stiff')
+        body.prop(s, 'ball_damp')
+    draw_solver(layout, s)
+    draw_fields(layout, context.scene, s)
+    draw_region(layout, context, obj, s)
+    body = section(layout, "contact", "接触", closed=False)
+    if body:
+        body.prop(s, 'collider')
+        if s.collider or s.collision_collection:
+            body.prop(s, 'margin')
+            body.prop(s, 'pressure')
+    body = section(layout, "material", "材料与分层")
+    if body:
+        body.prop(s, 'density')
+        body.prop(s, 'mu')
+        body.prop(s, 'bulk')
+        body.prop(s, 'drag')
+        body.separator()
+        body.prop(s, 'depth')
+        body.prop(s, 'surface')
+        body.prop(s, 'foundation')
+    body = section(layout, "handle", "牵引", closed=s.handle is None)
+    if body:
+        body.prop(s, 'handle')
+        controls = body.column()
+        controls.enabled = s.handle is not None
+        controls.prop(s, 'radius')
+        controls.use_property_decorate = True
+        controls.prop(s, 'grip')
+
+
 class FLUXSIM_PT_Tissue(bpy.types.Panel):
     bl_label = "软组织 · XPBD + FEM"
     bl_space_type = 'PROPERTIES'
@@ -150,56 +313,8 @@ class FLUXSIM_PT_Tissue(bpy.types.Panel):
         return active_mesh(context) and context.object.fluxsim_skin.enabled
 
     def draw(self, context):
-        ui, obj = self.layout, context.object
-        if live.status():
-            return
-        s = obj.fluxsim_skin
-        draw_playback(ui, context, obj)
-        draw_soft_layer(ui, obj)
-        if any(m.type == 'MESH_CACHE' and m != cache_modifier(obj) for m in obj.modifiers):
-            soft = modifier(obj, 'SOFT_BODY')
-            if soft and soft.show_viewport:
-                ui.label(text="使用软体与已有缓存的求值结果", icon='INFO')
-            else:
-                ui.label(text="已有缓存：选区以场景首帧为参考", icon='INFO')
-        draw_region(ui, context, obj, s)
-        body = section(ui, "contact", "接触", closed=False)
-        if body:
-            body.prop(s, 'collider')
-            if s.collider:
-                body.prop(s, 'margin')
-                body.prop(s, 'pressure')
-        body = section(ui, "material", "材料与分层")
-        if body:
-            body.prop(s, 'density', text="密度 (kg/m³)")
-            body.prop(s, 'mu', text="剪切模量 (Pa)")
-            body.prop(s, 'bulk', text="体积模量 (Pa)")
-            body.prop(s, 'drag', text="阻尼")
-            body.separator()
-            body.prop(s, 'depth', text="组织厚度 (m)")
-            body.prop(s, 'surface', text="表层刚度倍率")
-            body.prop(s, 'foundation', text="深层刚度倍率")
-        body = section(ui, "motion", "运动")
-        if body:
-            if not context.scene.use_gravity or context.scene.gravity.length == 0.:
-                body.label(text="场景重力已关闭或为零", icon='INFO')
-            body.prop(s, 'gravity', text="重力倍率")
-            body.prop(s, 'inertia', text="惯性倍率")
-            body.prop(s, 'time_scale', text="时间缩放")
-        body = section(ui, "handle", "牵引", closed=s.handle is None)
-        if body:
-            body.prop(s, 'handle', text="牵引物体")
-            controls = body.column()
-            controls.enabled = s.handle is not None
-            controls.prop(s, 'radius', text="影响半径 (m)")
-            controls.use_property_decorate = True
-            controls.prop(s, 'grip', text="牵引刚度 (N/m³)")
-        body = section(ui, "solver", "求解精度")
-        if body:
-            body.prop(s, 'resolution', text="代理分辨率")
-            body.prop(s, 'layers', text="厚度层数")
-            body.prop(s, 'substeps', text="子步数")
-            body.prop(s, 'iterations', text="迭代次数")
+        if not live.status():
+            draw_tissue(self.layout, context, context.object)
 
 
 CLASSES = (FLUXSIM_PT_Tissue,)

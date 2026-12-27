@@ -5,33 +5,11 @@ import bpy
 from bpy.app.handlers import persistent
 import numpy as np
 
-from . import tissue, tissue_cache
+from . import tissue_cache
+from .dynamics import Simulation
 
 _session = None
 _last_error = ""
-
-
-def _coords(mesh, field='co'):
-    data = np.empty((len(mesh.vertices), 3), dtype=np.float32)
-    mesh.vertices.foreach_get(field, data.ravel())
-    return data
-
-
-def _world(obj, unit):
-    matrix = np.array(obj.matrix_world)
-    return matrix[:3, :3]*unit, matrix[:3, 3]*unit
-
-
-def _surface(obj, graph, unit):
-    evaluated = obj.evaluated_get(graph)
-    mesh = evaluated.data
-    xyz = _coords(mesh)
-    if not len(mesh.loop_triangles):
-        raise ValueError("接触物体需要有面")
-    tri = np.empty((len(mesh.loop_triangles), 3), np.int32)
-    mesh.loop_triangles.foreach_get('vertices', tri.ravel())
-    linear, center = _world(evaluated, unit)
-    return xyz @ linear.T + center, tri
 
 
 class Preview:
@@ -46,7 +24,7 @@ class Preview:
         self.ms = 0.
         if source.hide_get() or not source.visible_get():
             raise ValueError("请先显示源网格")
-        if any(m.type in {'CLOTH', 'MESH_SEQUENCE_CACHE'} for m in source.modifiers):
+        if any(m.type in {'SOFT_BODY', 'CLOTH', 'MESH_SEQUENCE_CACHE'} for m in source.modifiers):
             raise ValueError("请选择未叠加其他模拟的源网格")
 
     def prepare(self, context):
@@ -125,81 +103,23 @@ class MemoryPreview(Preview):
 class LivePreview(Preview):
     mode = 'LIVE'
 
-    def __init__(self, context, source):
-        super().__init__(context, source)
-        s = source.fluxsim_skin
-        self.collider = s.collider
-        self.handle = s.handle
-        if self.handle and self.collider:
-            raise ValueError("接触网格与牵引物体请仅指定一个")
-        driver = self.collider or self.handle
-        if driver and (driver == source or driver.name not in self.layer.objects):
-            raise ValueError("请使用当前视图层中的其他物体作为驱动")
-        self.unit = self.scene.unit_settings.scale_length
-        self.weight = tissue_cache.weights(source, s.group_name)
-        self.islands = list(tissue_cache.patches(source.data, self.weight))
-        if not self.islands:
-            raise ValueError("请先设置软组织区域")
-        self.rigidity = None
-        if s.hardness_group:
-            w = tissue_cache.weights(source, s.hardness_group)
-            self.rigidity = np.clip(1.+w*(s.hardness-1.), .1, 4.)
-        self.params = tissue_cache.parameters(self.scene, s)
-        self.margin, self.pressure = s.margin, s.pressure
-        self.reference = tissue_cache.use_rest_frame(source)
-        if self.reference and not self.collider:
-            raise ValueError("已有网格缓存，请指定接触网格以重算局部区域")
-        self.rest = None
-
     def sample(self, context):
         obj = self.source
-        if self.reference:
-            # A pre-baked contact is not a stress-free pose. Take the reference
-            # frame once and replace (not add to) motion in the masked region.
+        weight = tissue_cache.weights(obj, obj.fluxsim_skin.group_name)
+        islands = list(tissue_cache.patches(obj.data, weight))
+        if not islands:
+            raise ValueError("请先设置软组织区域")
+        self.sim = Simulation(context, obj, weight, islands)
+        if self.sim.reference:
             original = self.scene.frame_current, self.scene.frame_subframe
             try:
-                self.scene.frame_set(self.scene.frame_start)
-                src = obj.evaluated_get(context.evaluated_depsgraph_get())
-                self.rest = _coords(src.data), _coords(src.data, 'normal')
+                self.sim.capture_reference(context)
             finally:
                 self.scene.frame_set(original[0], subframe=original[1])
 
     def positions(self, source, graph, frame):
-        reset = self.last is None or frame <= self.last or frame-self.last > 4
-        xyz = _coords(source.data)
-        if len(xyz) != len(self.mesh.vertices):
-            raise ValueError("预览期间网格拓扑发生变化")
-        linear, center = _world(source, self.unit)
-        inverse = np.linalg.inv(linear)
-        base = self.rest[0] if self.reference else xyz
-        collider, triangles = _surface(self.collider, graph, self.unit) if self.collider else (None, None)
-        handle, grip = None, 0.
-        if self.handle:
-            handle = np.asarray(self.handle.evaluated_get(graph).matrix_world.translation)*self.unit
-            grip = source.fluxsim_skin.grip
-        if reset:
-            self.solvers = []
-            normals = self.rest[1] if self.reference else _coords(source.data, 'normal')
-        contacts = 0
-        for k, ids in enumerate(self.islands):
-            points = base[ids] @ linear.T + center
-            if reset:
-                rigidity = self.rigidity[ids] if self.rigidity is not None else None
-                self.solvers.append(tissue.LivePatch(
-                    points, self.weight[ids], normals[ids] @ inverse, rigidity=rigidity,
-                    handle=handle, radius=source.fluxsim_skin.radius, grip=grip, **self.params))
-            solver = self.solvers[k]
-            if self.reference:
-                xyz[ids] += (base[ids]-xyz[ids])*self.weight[ids, None]
-            if not reset:
-                for i in range(frame-self.last):
-                    delta = solver.step(points, collider, triangles, margin=self.margin,
-                                        pressure=self.pressure, handle=handle, grip=grip)
-                xyz[ids] += delta @ inverse.T
-                contacts += solver.contacts
-        if not np.isfinite(xyz).all():
-            raise ValueError("形变出现无效坐标")
-        self.contacts = contacts
+        xyz = self.sim.positions(source, graph, frame)
+        self.contacts = self.sim.contacts
         return xyz
 
 
@@ -337,6 +257,10 @@ def draw_status(layout):
         s = _session.source.fluxsim_skin
         draw_modes(layout, s)
         layout.label(text=status(), icon='TIME')
+        extra = (_session.info.splitlines()[1:] if isinstance(_session, MemoryPreview)
+                 else _session.sim.diagnostics())
+        for line in extra:
+            layout.label(text=line)
         if isinstance(_session, MemoryPreview):
             layout.label(text="切换、保存或停止会释放内存", icon='INFO')
             layout.prop(s, 'directory')

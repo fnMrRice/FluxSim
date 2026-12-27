@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import bpy
 import numpy as np
-from .tissue import LivePatch, solve_patch
+from .dynamics import Simulation
 
 HEADER = struct.Struct('<12siiffi')
 MAGIC = b'POINTCACHE2\0'
@@ -42,21 +42,11 @@ def _tail(md):
 
 
 def use_rest_frame(obj):
-    """An active native soft body is a moving base, not a prerecorded contact."""
+    if any(md.type in {'SOFT_BODY', 'CLOTH', 'MESH_SEQUENCE_CACHE'} for md in obj.modifiers):
+        raise ValueError("请使用未叠加原生物理的源网格")
     own = cache_modifier(obj)
-    reference = False
-    for md in obj.modifiers:
-        if md == own or not md.show_viewport:
-            continue
-        if md.type == 'MESH_CACHE':
-            reference = True
-        elif md.type == 'SOFT_BODY':
-            if md.persistent_uid != obj.fluxsim_skin.soft_uid:
-                raise ValueError("请先接入当前原生软体层")
-            if md.point_cache.is_baking:
-                raise ValueError("请等待原生软体烘焙完成")
-            return False
-    return reference
+    return any(md.type == 'MESH_CACHE' and md != own and md.show_viewport
+               for md in obj.modifiers)
 
 
 def attach(obj, path, start, info=None):
@@ -127,126 +117,40 @@ def patches(mesh, weight):
 def parameters(scene, s):
     gravity = np.array(scene.gravity)*s.gravity*scene.unit_settings.scale_length
     return dict(fps=scene.render.fps/scene.render.fps_base/s.time_scale,
-                mu=s.mu, bulk=s.bulk, density=s.density, depth=s.depth, drag=s.drag,
+                mu=s.mu, bulk=s.bulk, density=s.density, depth=s.depth, drag=s.drag+s.friction,
                 gravity=gravity if scene.use_gravity else np.zeros(3), inertia=s.inertia,
                 substeps=s.substeps, iterations=s.iterations, layers=s.layers,
                 resolution=int(s.resolution), surface=s.surface, foundation=s.foundation)
 
 
-def sample(context, obj, start, frames, dst, unit, weight, islands, scale):
-    """Temporarily bypass ONLY our playback and trailing finishing modifiers."""
-    scene, s = context.scene, obj.fluxsim_skin
+def simulate(context, obj, start, frames, dst, weight, islands):
+    """Run the same sequential integrator as LivePreview, without a preview object."""
+    scene = context.scene
     current = scene.frame_current, scene.frame_subframe
     old = cache_modifier(obj)
     bypass = []
     for md in reversed(obj.modifiers[:]):
-        if md == old or _tail(md):
-            if md.show_viewport:
-                bypass.append(md)
-        else:
+        if md != old and not _tail(md):
             break
+        if md.show_viewport:
+            bypass.append(md)
     if old and old.show_viewport and old not in bypass:
         raise ValueError("旧缓存后还有其他变形，请先解除缓存")
-    if s.handle == obj:
-        raise ValueError("请使用独立的物体控制牵引")
-    if s.collider and s.handle:
-        raise ValueError("接触网格与牵引物体请仅指定一个")
-    reference = use_rest_frame(obj)
-    if reference and not s.collider:
-        raise ValueError("已有网格缓存，请指定接触网格以重算局部区域")
-    if s.collider:
-        from .live import _surface
-        params = parameters(scene, s)
-        solvers = []
-        drift = 0.
-    handle = np.empty((frames, 3)) if s.handle else None
-    grip = np.zeros(frames)
-    matrices = np.empty((frames, 4, 4))
-    normals = np.empty(dst.shape[1:], np.float32)
     try:
         for md in bypass:
             md.show_viewport = False
-        if reference:
-            scene.frame_set(scene.frame_start)
-            src = obj.evaluated_get(context.evaluated_depsgraph_get())
-            if len(src.data.vertices) != len(weight):
-                raise ValueError("参考帧顶点数不同，请检查拓扑")
-            rest = np.empty_like(normals)
-            src.data.vertices.foreach_get('co', rest.ravel())
-            src.data.vertices.foreach_get('normal', normals.ravel())
+        sim = Simulation(context, obj, weight, islands)
+        sim.capture_reference(context)
         for i in range(frames):
             scene.frame_set(start+i)
             graph = context.evaluated_depsgraph_get()
-            src = obj.evaluated_get(graph)
-            verts = src.data.vertices
-            if len(verts) != dst.shape[1]:
-                raise ValueError("源网格拓扑已变化，请将细分和实体化移到末尾")
-            verts.foreach_get('co', dst[i].reshape(-1))
-            if not np.isfinite(dst[i]).all():
-                raise ValueError(f"第 {start+i} 帧网格坐标无效")
-            if i == 0 and not reference:
-                verts.foreach_get('normal', normals.ravel())
-            matrices[i] = src.matrix_world
-            matrices[i, :3] *= unit
-            if handle is not None:
-                handle[i] = np.asarray(s.handle.evaluated_get(graph).matrix_world.translation)*unit
-                grip[i] = src.fluxsim_skin.grip
-            if s.collider:
-                collider, tri = _surface(s.collider, graph, unit)
-                linear = matrices[i, :3, :3]
-                inverse = np.linalg.inv(linear)
-                for k, ids in enumerate(islands):
-                    base = rest[ids] if reference else dst[i, ids]
-                    points = base @ linear.T + matrices[i, :3, 3]
-                    if reference:
-                        dst[i, ids] += (base-dst[i, ids])*weight[ids, None]
-                    if not i:
-                        rig = scale[ids] if scale is not None else None
-                        solvers.append(LivePatch(points, weight[ids], normals[ids] @ inverse,
-                                                 rigidity=rig, **params))
-                    else:
-                        delta = solvers[k].step(points, collider, tri, margin=s.margin, pressure=s.pressure)
-                        dst[i, ids] += delta @ inverse.T
-                        drift = max(drift, abs(solvers[k].stats[-1, 2]-1.))
-                if not np.isfinite(dst[i]).all():
-                    raise ValueError("接触解算出现无效数据")
-            context.window_manager.progress_update((100. if s.collider else 40.)*(i+1)/frames)
+            dst[i] = sim.positions(obj.evaluated_get(graph), graph, start+i)
+            context.window_manager.progress_update(100.*(i+1)/frames)
+        return sim.info(frames)
     finally:
         for md in bypass:
             md.show_viewport = True
         scene.frame_set(current[0], subframe=current[1])
-    return drift if s.collider else (matrices, normals, handle, grip)
-
-
-def simulate(context, obj, start, frames, dst, weight, islands):
-    scene, s = context.scene, obj.fluxsim_skin
-    unit = scene.unit_settings.scale_length
-    scale = None
-    if s.hardness_group:
-        scale = np.clip(1.+weights(obj, s.hardness_group)*(s.hardness-1.), .1, 4.)
-    data = sample(context, obj, start, frames, dst, unit, weight, islands, scale)
-    if s.collider:
-        return f"接触 {frames} 帧 · {len(islands)} 个区域 · 代理体积最大偏差 {data:.2%}"
-    matrices, normals, handle, grip = data
-    transforms = matrices[:, :3, :3]
-    if not np.isfinite(matrices).all() or np.any(np.abs(np.linalg.det(transforms)) < 1.e-20):
-        raise ValueError("请检查零缩放与物体变换")
-    inverses = np.linalg.inv(transforms)
-    params = parameters(scene, s)
-    drift = 0.
-    for k, ids in enumerate(islands):
-        if len(ids)*frames > 6_000_000:
-            raise ValueError("请缩小单块区域或缩短帧范围")
-        points = dst[:, ids] @ transforms.transpose(0, 2, 1) + matrices[:, None, :3, 3]
-        delta, stats = solve_patch(
-            points, weight[ids], normals[ids] @ inverses[0], handle=handle, grip=grip,
-            radius=s.radius, rigidity=scale[ids] if scale is not None else None, **params)
-        if not np.isfinite(delta).all() or not np.isfinite(stats).all() or np.min(stats[:, 0]) <= 0:
-            raise ValueError("解算结果异常，请调高子步或减小牵引")
-        drift = max(drift, abs(stats[:, 2]-1.).max())
-        dst[:, ids] += delta @ inverses.transpose(0, 2, 1)
-        context.window_manager.progress_update(40.+60.*(k+1)/len(islands))
-    return f"{frames} 帧 · {len(islands)} 个区域 · 代理体积最大偏差 {drift:.2%}"
 
 
 def frame_range(scene, s):

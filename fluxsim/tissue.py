@@ -53,6 +53,33 @@ def _step_kernel(contact):
     return fn
 
 
+def _controlled_kernel():
+    base = _step_kernel(False)
+    fn = _DLL.tissue_xpbd_controls_step
+    if fn.argtypes is None:
+        real = base.argtypes[-1]
+        fn.argtypes = [*base.argtypes, ct.c_int, ct.c_int, real, real, real]
+        fn.restype = ct.c_int
+    return fn
+
+
+def _grid_controls(width, pixel, values, count):
+    """Fit mass, animated-goal and edge weights to the same grid as the FEM patch."""
+    grid = np.indices((width, width))[::-1].reshape(2, -1).T
+    total = np.zeros((len(grid), 1))
+    fitted = np.zeros((len(grid), 3))
+    for start in range(0, len(pixel), 2048):
+        blk = slice(start, start+2048)
+        diff = grid[:, None] - pixel[blk]
+        w = np.exp(-.5*np.einsum('ijk,ijk->ij', diff, diff))
+        total += w.sum(axis=1, keepdims=True)
+        fitted += w @ values[blk]
+    fields = np.zeros((count, 6))
+    fields[:, :3] = np.tile(fitted/total, (count//len(grid), 1))
+    fields[:, 1:3] = np.clip(fields[:, 1:3], 0., 1.)
+    return fields
+
+
 def _array(data, shape, label):
     a = np.asarray(data, dtype=np.float64)
     if a.shape != shape or not np.isfinite(a).all():
@@ -319,7 +346,7 @@ class LivePatch:
     def __init__(self, points, weights, normals, *, fps, mu, bulk, drag, depth,
                  gravity, substeps, iterations, density=1000., resolution=9,
                  layers=3, inertia=1., surface=1.95, foundation=1.55, rigidity=None,
-                 handle=None, radius=.025, grip=0.):
+                 handle=None, radius=.025, grip=0., controls=None):
         points = np.asarray(points, dtype=np.float64)
         if (points.ndim != 2 or points.shape[1] != 3 or not 3 <= len(points) <= 100000
                 or not np.abs(points).max() <= 1.e7):
@@ -346,6 +373,16 @@ class LivePatch:
         self._out = np.empty_like(self._targets)
         self._state = np.zeros_like(self._targets)
         self.stats = np.ones((2, 3))
+        self._axes = axes[0]
+        self._initial_axes, self._initial_center = axes[0], centers[0]
+        self._controls = controls
+        self.steps = substeps
+        self.error_mm = 0.
+        if controls is not None:
+            self._options = np.ascontiguousarray(_array(controls['options'], (24,), "解算参数"))
+            samples = _array(controls['weights'], (len(points), 3), "控制权重")
+            self._fields = _grid_controls(n, pixel, samples[ids], len(rest))
+            self._plastic = np.zeros((n*n, 6))
         self.contacts = 0
         self._anchor = None
         if handle is not None:
@@ -374,8 +411,13 @@ class LivePatch:
         self._stiffness[1, :face] = self._area*grip
 
     def _probes(self, nodes, spacing):
-        # Five rays per free surface node catch fingers smaller than a cell.
-        taps = np.array([[0., 0.], [.3, 0.], [-.3, 0.], [0., .3], [0., -.3]])
+        # In addition to node hits, sample proxy edge and face interiors.
+        taps = [(0., 0.)]
+        if self._controls is None or self._controls['edge_hits']:
+            taps.extend(((.3, 0.), (-.3, 0.), (0., .3), (0., -.3)))
+        if self._controls and self._controls['face_hits']:
+            taps.extend(product((-.35, .35), repeat=2))
+        taps = np.array(taps)
         xy = (self._rest[nodes, None, :2] + taps*spacing).reshape(-1, 2)
         count = min(len(self._local), 8)
         index = np.empty((len(xy), count), np.intp)
@@ -420,8 +462,65 @@ class LivePatch:
         self._stiffness[:, nodes] = pressure*self._area*count
         return int(np.count_nonzero(count))
 
+    def _external(self, force, center, axes, time):
+        if force is None:
+            self._fields[:, 3:] = 0.
+            return
+        n = self._n
+        face = n*n
+        p = self._rest[:face] + self._state[0, :face]
+        world = p @ axes + center
+        v = (p @ (axes-self._axes) + (center-self._center))*self._fps
+        v += self._state[1, :face] @ axes
+        dy, dx = np.gradient(world.reshape(n, n, 3), axis=(0, 1))
+        normal = np.cross(dx, dy).reshape(-1, 3)
+        normal /= np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1.e-12)
+        a = _array(force(world, v, normal, time), (face, 3), "外力")
+        self._fields[:face, 3:] = a @ axes.T
+
+    def _controlled_step(self, contact, hits):
+        # Trials must start with identical state, including plastic rest lengths.
+        fn = _controlled_kernel()
+        cfg = self._controls
+        auto = cfg['auto']
+        steps = cfg['minimum'] if auto else self._args[3]
+        limit = cfg['maximum'] if auto else steps
+        threshold = cfg['tolerance'] * (1.+cfg['fuzzy']*.1 if hits else 1.)
+        self.error_mm = 0.
+        previous = None
+        while True:
+            state = self._state.copy() if auto else self._state
+            plastic = self._plastic.copy() if auto else self._plastic
+            status = fn(*self._args[:3], steps, *self._args[4:], self._accel,
+                        self._targets, self._stiffness, self._out, self.stats,
+                        state, int(contact), self._n, self._options, self._fields, plastic)
+            if status < 0:
+                return status
+            self.steps = steps
+            if previous is not None and not status:
+                self.error_mm = 1000.*np.linalg.norm(state[0]-previous, axis=1).max()
+                if self.error_mm <= threshold:
+                    break
+            if steps >= limit:
+                if status:
+                    return status
+                break
+            previous = None if status else state[0]
+            steps = min(steps*2, limit)
+        self._state, self._plastic = state, plastic
+        return 0
+
+    def estimate(self):
+        """Best rigid transform of the proxy surface relative to frame one (SI)."""
+        top = self._rest[:self._n**2]
+        start = top @ self._initial_axes + self._initial_center
+        end = (top + self._state[0, :len(top)]) @ self._axes + self._center
+        a, b = start.mean(axis=0), end.mean(axis=0)
+        rotation = _rotation(start-a, end-b, 1.e-15)
+        return np.column_stack((rotation.T, b-a @ rotation))
+
     def step(self, points, collider=None, triangles=None, *, margin=.002, pressure=3000000.,
-             handle=None, grip=0.):
+             handle=None, grip=0., force=None, time=0.):
         """Advance one sample and return only the world-space displacement."""
         if not (0. <= margin <= .5 and 0. <= pressure <= 1.e10):
             raise ValueError("请检查碰撞间距与接触刚度")
@@ -450,8 +549,12 @@ class LivePatch:
         else:
             contacts = self._contact(current @ axes.T, center, axes, collider, triangles,
                                      margin, pressure)
-        status = _step_kernel(contact)(*self._args, self._accel, self._targets,
-                                       self._stiffness, self._out, self.stats, self._state)
+        if self._controls is not None:
+            self._external(force, center, axes, time)
+            status = self._controlled_step(contact, contacts)
+        else:
+            status = _step_kernel(contact)(*self._args, self._accel, self._targets,
+                                           self._stiffness, self._out, self.stats, self._state)
         if status:
             raise RuntimeError(f"实时解算失败 ({status})，请增加子步或降低刚度")
         if self._anchor is not None:
@@ -459,7 +562,7 @@ class LivePatch:
             self._targets[0] = self._targets[1]
             self._stiffness[0] = self._stiffness[1]
         self.contacts = contacts
-        self._center, self._movement = center, movement
+        self._center, self._movement, self._axes = center, movement, axes
         self._accel[0] = self._accel[1]
         motion = self._state[0, :self._n**2] @ axes
         delta = np.zeros((1, *points.shape))

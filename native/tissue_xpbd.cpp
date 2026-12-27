@@ -42,6 +42,158 @@ struct Contact {
     }
 };
 
+// Layout shared with the Python step adapter. Distances are metres; stiffness
+// controls are dimensionless and scaled to the current patch's shear modulus.
+enum Option {
+    GoalSpring, GoalFriction, Edges, Pull, Push, Damping, Plastic, Bend, Length,
+    Quads, Shear, Self, BallType, BallSize, BallStiff, BallDamp, Choke
+};
+
+struct Controls {
+    int width;
+    const double* opt;
+    const double* fields; // [node,6]: mass, goal, spring, extra acceleration.xyz
+    double* plastic;      // [surface node,6]: rest-length change for each link
+
+    bool valid(int n) const {
+        if (!opt || !fields || !plastic || width<3 || width>64 ||
+            n<2*width*width || n%(width*width)) return false;
+        const double max_value[] = {1,50,1,1,1,50,100,10,200,1,1,1,4,
+                                    std::numeric_limits<double>::max(),100,1,100};
+        for (int i=0; i<=Choke; ++i)
+            if (!(opt[i]>=0. && opt[i]<=max_value[i])) return false;
+        if ((opt[Edges] && opt[Length]<1.) || opt[BallType]!=std::floor(opt[BallType]))
+            return false;
+        for (int i=0; i<n; ++i) {
+            const double* p=fields+6*size_t(i);
+            if (!(p[0]>0. && std::isfinite(p[0]) && p[1]>=0. && p[1]<=1. &&
+                  p[2]>=0. && p[2]<=1. && read(p+3).valid())) return false;
+        }
+        for (int i=0; i<6*width*width; ++i)
+            if (!std::isfinite(plastic[i])) return false;
+        return true;
+    }
+};
+
+inline double norm(Vec v) { return std::sqrt(dot(v,v)); }
+
+// Kelvin-Voigt distance constraints. Store h^2*k, h*c instead of compliance,
+// so either tension or compression can be turned off without a singularity.
+struct Link {
+    int i, j, slot;
+    Vec rest;
+    double length, offset, pull, push, damping, lambda;
+
+    void project(Vec* u, const Vec* prev, const double* w, bool contact) {
+        const Vec d=rest+(u[i]-u[j]);
+        const double len=norm(d);
+        const Vec dir = len>1.e-12 ? d*(1./len) : rest*(1./norm(rest));
+        const double gap=len-(length+offset);
+        const double k=gap>0. ? pull : push;
+        const double du=dot(dir,(u[i]-prev[i])-(u[j]-prev[j]));
+        const double c=contact && du>=0. ? 0. : damping;
+        const double sum=w[i]+w[j];
+        if (!(sum>0.)) return;
+        double dl=(-k*gap-c*du-lambda)/(1.+(k+c)*sum);
+        if (contact) dl=std::max(-lambda,dl); // never attract separated nodes
+        const double bound=.2*length/sum;
+        dl=std::clamp(dl,-bound,bound);
+        lambda+=dl;
+        u[i]=u[i]+dir*(dl*w[i]);
+        u[j]=u[j]-dir*(dl*w[j]);
+    }
+
+    void creep(const Vec* u, double fraction) {
+        // Retain a small elastic band. Commit only the strain of accepted steps.
+        const double e=norm(rest+(u[i]-u[j]))-length-offset;
+        const double yield=.02*length;
+        offset=std::clamp(offset+fraction*(e-std::clamp(e,-yield,yield)),
+                          -.5*length,.5*length);
+    }
+};
+
+struct Surface {
+    std::vector<Link> links, pairs;
+    std::vector<double> radii;
+    std::vector<int> order;
+    double stiffness=0., creep=0.;
+
+    bool build(const Controls& ctrl, const Vec* ref, const int* fixed, const double* mass,
+               double h, double membrane) {
+        const int width=ctrl.width, count=width*width;
+        const double* opt=ctrl.opt;
+        const int dirs[][2]={{1,0},{0,1},{1,1},{-1,1},{2,0},{0,2}};
+        const auto factor=[](double value){return value/(1.01-value);};
+        creep=-std::expm1(-.1*opt[Plastic]*h);
+        stiffness=membrane*opt[BallStiff];
+        for (int i=0; i<count; ++i) {
+            const int x=i%width, y=i/width;
+            if (opt[Edges]) for (int m=0; m<6; ++m) {
+                const int xx=x+dirs[m][0], yy=y+dirs[m][1];
+                if (xx<0 || xx>=width || yy>=width) continue;
+                const int j=yy*width+xx;
+                if (fixed[i] && fixed[j]) continue;
+                const double weight=.5*(ctrl.fields[6*i+2]+ctrl.fields[6*j+2]);
+                if (weight==0.) continue;
+                double pull=factor(opt[Pull]), push=factor(opt[Push]);
+                if (m>=4) pull=push=opt[Bend];
+                else if (m>=2) pull=push=opt[Quads] ? factor(opt[Shear]) : 0.;
+                if (pull==0. && push==0.) continue;
+                const Vec r=ref[i]-ref[j];
+                const double length=norm(r)*(.01*opt[Length]);
+                if (!(length>1.e-12 && std::isfinite(length))) return false;
+                const double k=weight*membrane;
+                const double reduced=mass[i]*mass[j]/(mass[i]+mass[j]);
+                const double c=.2*opt[Damping]*std::sqrt(reduced*k);
+                const int slot=6*i+m;
+                links.push_back({i,j,slot,r,length,ctrl.plastic[slot],h*h*k*pull,h*h*k*push,h*c,0.});
+            }
+            if (!opt[Self] || !stiffness || !opt[BallSize]) continue;
+            double lo=std::numeric_limits<double>::infinity(), hi=0., sum=0.;
+            int neighbours=0;
+            for (const int d : {-width,-1,1,width}) {
+                if ((d==-1 && !x) || (d==1 && x==width-1) || i+d<0 || i+d>=count) continue;
+                const double len=norm(ref[i]-ref[i+d]);
+                if (!(len>1.e-12 && std::isfinite(len))) return false;
+                lo=std::min(lo,len); hi=std::max(hi,len);
+                sum+=len; ++neighbours;
+            }
+            const double scale[]={1.,sum/neighbours,lo,hi,.5*(lo+hi)};
+            const double radius=opt[BallSize]*scale[int(opt[BallType])];
+            if (!std::isfinite(radius)) return false;
+            radii.push_back(radius);
+            order.push_back(i);
+        }
+        return true;
+    }
+
+    // Sweep intervals once per prediction, not once per XPBD iteration.
+    // Exclude the one-ring (including the diagonals of a grid quad).
+    void collisions(const Controls& ctrl, const Vec* ref, const Vec* u, const double* w, double h) {
+        const int width=ctrl.width;
+        const auto left=[&](int i){return ref[i].x+u[i].x-radii[i];};
+        std::sort(order.begin(),order.end(),[&](int i,int j){
+            return left(i)==left(j) ? i<j : left(i)<left(j);
+        });
+        pairs.clear();
+        for (size_t a=0; a<order.size(); ++a) {
+            const int i=order[a];
+            const double right=ref[i].x+u[i].x+radii[i];
+            for (size_t b=a+1; b<order.size(); ++b) {
+                const int j=order[b];
+                if (left(j)>right) break;
+                if (std::abs(i%width-j%width)<=1 && std::abs(i/width-j/width)<=1) continue;
+                const Vec r=ref[i]-ref[j], d=r+(u[i]-u[j]);
+                // Do not inflate the fitted surface when radii overlap at rest.
+                const double sep=std::min(radii[i]+radii[j],norm(r)), sum=w[i]+w[j];
+                if (sum<=0. || sep<1.e-12 || dot(d,d)>=sep*sep) continue;
+                const double c=2.*ctrl.opt[BallDamp]*std::sqrt(stiffness/sum);
+                pairs.push_back({i,j,-1,r,sep,0.,h*h*stiffness,h*h*stiffness,h*c,0.});
+            }
+        }
+    }
+};
+
 struct Element {
     int id[4];
     Vec g1, g2, g3;  // Material gradients of the linear nodal basis functions.
@@ -133,13 +285,14 @@ static int solve(
     const double* rest, const int* tets, const double* mu, const double* bulk,
     const int* fixed, const double* accel, const double* targets,
     const double* stiffness, double* out, double* stats, double* state,
-    bool unilateral) noexcept try {
+    bool unilateral, const Controls* ctrl=nullptr) noexcept try {
     if (n < 4 || nt < 1 || frames < 1 || substeps < 1 || iterations < 1 ||
         !std::isfinite(dt) || dt <= 0. || !std::isfinite(density) || density <= 0. ||
         !std::isfinite(drag) || drag < 0. || !rest || !tets || !mu || !bulk ||
         !fixed || !accel || !targets || !stiffness || !out || !stats) return -1;
     const size_t count = size_t(n)*frames;
     if (count > std::numeric_limits<size_t>::max()/(3*sizeof(double))) return -1;
+    if (ctrl && !ctrl->valid(n)) return -8;
     const double h = dt/substeps, hh = h*h, decay = std::exp(-drag*h);
     if (!(hh > 0.) || !std::isfinite(hh)) return -1;
     for (int i=0; i<frames; ++i)
@@ -158,7 +311,7 @@ static int solve(
         ref[i] = read(rest + 3*size_t(i));
         if (!ref[i].valid() || (fixed[i]!=0 && fixed[i]!=1)) return -2;
     }
-    double volume0 = 0.;
+    double volume0 = 0., integrated_mu=0.;
     for (int t=0; t<nt; ++t) {
         const int* id = tets + 4*size_t(t);
         for (int k=0; k<4; ++k) if (id[k]<0 || id[k]>=n) return -3;
@@ -176,11 +329,24 @@ static int solve(
         elems.push_back({{id[0],id[1],id[2],id[3]},cof.a*inv,cof.b*inv,cof.c*inv,
                          V,as,av,.35*.35*size2,0.,0.});
         volume0 += V;
+        integrated_mu += mu[t]*V;
         for (int k=0; k<4; ++k) mass[id[k]] += density*V*.25;
     }
     if (!std::isfinite(volume0) || volume0 <= 0.) return -4;
-    for (int i=0; i<n; ++i)
+    for (int i=0; i<n; ++i) {
+        if (ctrl) mass[i]*=ctrl->fields[6*size_t(i)];
         if (!std::isfinite(mass[i]) || (!fixed[i] && mass[i]<=0.)) return -6;
+    }
+    Surface surface;
+    if (ctrl && (ctrl->opt[Edges] || ctrl->opt[Self])) {
+        const int face=ctrl->width*ctrl->width;
+        // E ~ 3*mu. Convert a volumetric modulus (Pa) to the thin-sheet
+        // spring scale (N/m) using the thickness of our layered patch.
+        const double depth=norm(ref[0]-ref[n-face]);
+        const double membrane=3.*(integrated_mu/volume0)*depth;
+        if (!(membrane>0. && std::isfinite(membrane)) ||
+            !surface.build(*ctrl,ref.data(),fixed,mass.data(),h,membrane)) return -8;
+    }
 
     const size_t stride = size_t(n)*3;
     if (state) {
@@ -214,13 +380,29 @@ static int solve(
                 const size_t b=base+i, a=b-n;
                 // Interpolate k*target, never an inactive pad's position.
                 const double ka=hh*(1.-t)*stiffness[a], kb=hh*t*stiffness[b];
-                const double m=mass[i]+ka+kb;
+                double effective=mass[i];
+                Vec pred = prev[i] + vel[i]*(h*decay) + gravity*hh;
+                if (ctrl) {
+                    const double* field=ctrl->fields+6*size_t(i);
+                    pred=pred+read(field+3)*hh;
+                    if (field[1]>0.) {
+                        // Implicit spring to the animated local frame (u = 0).
+                        // Absorb both the spring and the viscous term into the
+                        // mass diagonal before applying grips and contacts.
+                        const double g=ctrl->opt[GoalSpring];
+                        const double k=field[1]*1.e4*g/(1.01-g);
+                        const double c=field[1]*10.*ctrl->opt[GoalFriction];
+                        const double diag=1.+hh*k+h*c;
+                        effective*=diag;
+                        pred=(pred+prev[i]*(h*c))*(1./diag);
+                    }
+                }
+                const double m=effective+ka+kb;
                 if (!(m > 0.) || !std::isfinite(m)) return f+1;
-                const Vec pred = prev[i] + vel[i]*(h*decay) + gravity*hh;
                 const Vec ga = read(targets+3*a)-ref[i], gb = read(targets+3*b)-ref[i];
                 if (unilateral && ka+kb > 0.) {
                     u[i] = pred;
-                    inv_mass[i] = 1./mass[i];
+                    inv_mass[i] = 1./effective;
                     const double plane = (ga.z*ka + gb.z*kb)/(ka+kb);
                     if (!std::isfinite(plane)) return f+1;
                     contacts.push_back({i,plane,(ka+kb)/m,0.});
@@ -230,18 +412,27 @@ static int solve(
                     // compliance 1/k adds h^2 k to the diagonal mass in *all*
                     // subsequent projections.
                     inv_mass[i] = 1./m;
-                    u[i] = (pred*mass[i] + ga*ka + gb*kb)*inv_mass[i];
+                    u[i] = (pred*effective + ga*ka + gb*kb)*inv_mass[i];
                 }
+                if (!u[i].valid()) return f+1;
             }
             // Multipliers belong to one substep. Alternate forward and reverse
             // sweeps to reduce directional bias. Repeat the same order every
             // substep: alternating by *frame* makes a held pose visibly buzz.
             for (auto& e : elems) e.lambda_s=e.lambda_v=0.;
+            for (auto& link : surface.links) link.lambda=0.;
+            if (!surface.radii.empty())
+                surface.collisions(*ctrl,ref.data(),u.data(),inv_mass.data(),h);
             for (int it=0; it<iterations; ++it) {
                 const bool reverse = (it & 1) != 0;
                 for (int r=0; r<nt; ++r)
                     if (!elems[reverse ? nt-1-r : r].project(u.data(), inv_mass.data()))
                         return f+1;
+                for (size_t r=0; r<surface.links.size(); ++r)
+                    surface.links[reverse ? surface.links.size()-1-r : r].project(
+                        u.data(),prev.data(),inv_mass.data(),false);
+                for (auto& pair : surface.pairs)
+                    pair.project(u.data(),prev.data(),inv_mass.data(),true);
                 for (auto& contact : contacts) contact.project(u.data());
             }
             // A later neighbour can still invalidate a cell after its solve.
@@ -257,6 +448,11 @@ static int solve(
                 vel[i]=(u[i]-prev[i])*(1./h);
                 if (!vel[i].valid()) return f+1;
             }
+            if (ctrl && ctrl->opt[Choke])
+                for (const auto& contact : contacts)
+                    if (contact.correction<0.) vel[contact.node].z*=1.-.01*ctrl->opt[Choke];
+            if (surface.creep>0.)
+                for (auto& link : surface.links) link.creep(u.data(),surface.creep);
         }
         for (int i=0; i<n; ++i) {
             const Vec x = ref[i]+u[i];
@@ -273,6 +469,8 @@ static int solve(
             write_vec(state+stride+d, vel[i]);
         }
     }
+    if (surface.creep>0.)
+        for (const auto& link : surface.links) ctrl->plastic[link.slot]=link.offset;
     return 0;
 } catch (...) {
     return -7;
@@ -313,4 +511,22 @@ extern "C" TISSUE_API int tissue_xpbd_contact_step(
     if (frames!=2 || !state || state==out || state==stats) return -1;
     return solve(n, nt, frames, substeps, iterations, dt, density, drag,
                  rest, tets, mu, bulk, fixed, accel, targets, stiffness, out, stats, state, true);
+}
+
+// A single controlled step. options[24], fields[n,6], plastic[width*width,6].
+// The final two stateful buffers (state and plastic) are written on success only.
+extern "C" TISSUE_API int tissue_xpbd_controls_step(
+    int n, int nt, int frames, int substeps, int iterations,
+    double dt, double density, double drag,
+    const double* rest, const int* tets, const double* mu, const double* bulk,
+    const int* fixed, const double* accel, const double* targets,
+    const double* stiffness, double* out, double* stats, double* state,
+    int unilateral, int width, const double* options, const double* fields, double* plastic) noexcept {
+    if (frames!=2 || !state || state==out || state==stats ||
+        plastic==state || plastic==out || plastic==stats ||
+        (unilateral!=0 && unilateral!=1)) return -1;
+    const Controls controls{width,options,fields,plastic};
+    return solve(n, nt, frames, substeps, iterations, dt, density, drag,
+                 rest, tets, mu, bulk, fixed, accel, targets, stiffness, out, stats, state,
+                 unilateral!=0,&controls);
 }
