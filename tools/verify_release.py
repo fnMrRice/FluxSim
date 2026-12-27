@@ -70,7 +70,7 @@ def verify(exe, archive):
             call(Path(__file__).resolve(), mode, profile, archive)
         fixture('baseline')
         fixture('install')
-        for check in ['panel','installed','algorithms','volume','coupled','tear']:
+        for check in ['panel','installed','algorithms','volume','coupled','tear','bake_library']:
             call(f'tests/check_{check}.py','--installed')
         fixture('remove')
         fixture('baseline')

@@ -1,11 +1,11 @@
-# FluxSim 1.2 ｜ 布料与皮肤实时预览
+# FluxSim 1.3 ｜ 布料与皮肤实时预览
 
 **已测环境：** Windows x64 · Blender 5.3.1 · i7-12700K · RTX 5080。请从 [Releases](https://github.com/fnMrRice/FluxSim/releases/latest) 下载已编译的插件，而非 Source code。选择一个版本安装，不用解压。
 
 | 发行文件 | 用途 |
 |---|---|
-| **FluxSim-1.2.0-win64.zip** | 推荐。约 3.83 MiB，含全部算法、C++、原生 CUDA、WebGPU、撕裂、自碰撞和双向接触 |
-| FluxSim-1.2.0-win64-warp.zip | 在原生版基础上增加 NVIDIA Warp CPU / CUDA，便于对照。约 133 MiB |
+| **FluxSim-1.3.0-win64.zip** | 推荐。约 3.84 MiB，含外部动作库、全部算法、C++、原生 CUDA、WebGPU、撕裂、自碰撞和双向接触 |
+| FluxSim-1.3.0-win64-warp.zip | 在原生版基础上增加 NVIDIA Warp CPU / CUDA，便于对照。约 133 MiB |
 | FluxSim-Tear.blend | 两侧夹持的织片受拉，沿中线逐段撕开 |
 | FluxSim-Contact.blend | 方巾落在运动中的软垫上，两者相互作用 |
 | FluxSim-Demo.blend | 落布、骨架驱动的百褶裙、局部软硬示例 |
@@ -15,7 +15,7 @@
 ## 一分钟上手
 
 1. 不装插件也能看效果：打开 **FluxSim-Demo.blend**，按 Shift + ← 回到第 1 帧，空格播放。左侧是落在球上的方巾，中间是腰部骨骼带动的裙摆，右侧是左右软硬不同的弹性表面。示例共 65 帧，24 帧/秒。
-2. 在 Blender 的 **编辑 → 偏好设置 → 获取扩展** 或 **插件** 右上角菜单选择 **从磁盘安装**，选择 **FluxSim-1.2.0-win64.zip**，确认已启用 FluxSim。
+2. 在 Blender 的 **编辑 → 偏好设置 → 获取扩展** 或 **插件** 右上角菜单选择 **从磁盘安装**，选择 **FluxSim-1.3.0-win64.zip**，确认已启用 FluxSim。
 3. 鼠标放在 3D 视图内，按 **N → FluxSim**。新场景里可选「落布」「裙摆」「软垫」创建测试模型；在示例文件里选中已烘焙的物体后，点「返回原件」，切回第 1 帧再预览。
 4. 点「开始预览」。自由模式下即使时间轴暂停也在解算；勾选「跟随时间轴」后请按空格播放。用「轻推」测试回弹，按「暂停」「单步」「重置」比较参数，用「停止还原」回到源物体。
 5. 多选几个可见网格，点「全部所选」，用面板中的左右箭头切换设置。每个物体有独立的材质、算法、硬度、碰撞和后端；时间设置是场景共用的。仅选择要解算的对象，碰撞参照物不需要选中。
@@ -92,6 +92,16 @@
 - 停止预览，选中源网格，设置「烘焙 · 形态键副本」区间。单物体点「仅烘焙当前网格」，多物体互撞点「联合烘焙所选网格」。每帧仍保存网格样本，但每个副本只给形态键估算时间设置**首尾两个线性关键帧**。从起始帧重新计算，不录入手动轻推。区间 2–600 帧，合计上限 1600 万个点帧。
 - 新副本保存世界坐标绝对形态键，视图暂时隐藏原件。默认仍渲染原件；要输出烘焙动画，在副本面板点「切换渲染对象」并确认显示「渲染：烘焙副本」。需要回到源模型时先检查渲染开关，再点「返回原件」。请避免给烘焙副本再绑定同一动画。
 
+### 外部动作库与精简皮肤
+
+普通 Action 里只有播放时间曲线。占空间的是每帧的网格坐标。先保存主工程，再按以下方式把这些数据移到工程旁的 `动作库/` 目录：
+
+- **新烘焙**：在「烘焙 · 形态键副本」勾选「写入外部动作库」，按需勾选「精简皮肤缓存」。同一次联合烘焙写入同一个压缩的 `.blend` 库。
+- **已有烘焙**：选中本地烘焙副本，点击「将所选烘焙移到动作库」。只处理所选的本地 FluxSim 副本。确认面板显示库路径后保存主工程。
+- **移动和共享**：主工程用相对路径链接网格。复制主文件时要带上同级的 `动作库/`。保留目录结构即可在未安装插件的 Blender 中播放。每次写入都使用新文件；撤销或删除副本不会删除已经写出的库。清理前请确认其他工程也已解除引用。
+
+精简模式逐帧核对皮肤副本和原件的世界坐标，逐轴容差为 0.000002 Blender 单位。所有采样帧都吻合的点直接读取原件，其余点保存逐帧坐标；几何节点在显示修改器之前还原表面。原件、骨架和动作必须保留，改动画或拓扑后请重新烘焙。固定点的子帧跟随原动画；如果要冻结完整表面或独立于原件播放，请关闭精简模式。布料、撕裂网格和不满足精简条件的副本保存完整采样。外链减小主文件，精简减少总数据量；烘焙时仍会先生成全量副本。
+
 ## 从源码构建与验证
 
 构建机需要 Windows、Python 3.11+、Blender 5.3 x64、MSVC x64 和 NVRTC 13。设置 CUDA_PATH，或通过 `--nvrtc` 传入 NVRTC DLL 路径。依赖 wheels 在打包时按指定的 SHA-256 下载并核验。构建输出位于本地 `releases/`，不进入 Git。
@@ -100,8 +110,8 @@
 $blender = 'C:\path\to\blender.exe'
 python tools/package.py --blender $blender
 python tools/package.py --blender $blender --skip-native --full
-python tools/verify_release.py $blender releases/FluxSim-1.2.0-win64.zip
-python tools/verify_release.py $blender releases/FluxSim-1.2.0-win64-warp.zip
+python tools/verify_release.py $blender releases/FluxSim-1.3.0-win64.zip
+python tools/verify_release.py $blender releases/FluxSim-1.3.0-win64-warp.zip
 & $blender -b --factory-startup --python-exit-code 1 -P tests/make_showcase.py
 & $blender -b --factory-startup --python-exit-code 1 -P tests/make_showcase.py -- --pair
 & $blender -b --factory-startup --python-exit-code 1 -P tests/make_showcase.py -- --tear

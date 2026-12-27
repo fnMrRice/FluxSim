@@ -5,7 +5,7 @@ import bpy
 import bmesh
 from bpy.props import StringProperty, EnumProperty, BoolProperty
 from .settings import apply_preset, PRESETS, FEM_ALGORITHMS, IMPLICIT_ALGORITHMS
-from . import runtime
+from . import bake_library, runtime
 from .runtime import manager as live
 from .demos import create_demo
 
@@ -226,14 +226,51 @@ class FLUXSIM_OT_Bake(bpy.types.Operator):
     def execute(self, context):
         try:
             selected = sources(context, self.multi)
+            p = context.scene.fluxsim_play
+            if p.external_bake:
+                bake_library.directory()
             outputs = runtime.bake(context, selected)
             for src, baked in zip(selected, outputs):
                 src.hide_set(True)
                 baked.select_set(True)
             context.view_layer.objects.active = outputs[0]
+            if p.external_bake:
+                try:
+                    bake_library.externalize(context, outputs, p.compact_skin)
+                except Exception as exc:
+                    traceback.print_exc()
+                    self.report({'WARNING'}, f"已保留本地副本，写入动作库失败：{exc}")
+                    return {'FINISHED'}
             self.report({'INFO'}, "副本已生成；默认仍渲染原件，可在面板中切换")
         except Exception as exc:
             return fail(self, exc)
+        return {'FINISHED'}
+
+
+class FLUXSIM_OT_Externalize(bpy.types.Operator):
+    bl_idname = 'fluxsim.externalize'
+    bl_label = '将所选烘焙移到动作库'
+    bl_description = '将所选本地烘焙写入新的外部库；保存主工程后生效。撤销不会删除库文件'
+    bl_options = {'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return not live.bodies and context.mode == 'OBJECT'
+
+    def execute(self, context):
+        objects = [o for o in context.selected_objects if o.type == 'MESH'
+                   and o.get('_flux_baked_from') and not bake_library.cache(o).data.library]
+        if not objects:
+            self.report({'WARNING'}, "请选择本地烘焙副本")
+            return {'CANCELLED'}
+        if not bpy.data.filepath:
+            self.report({'WARNING'}, "请先保存工程，再写入外部动作库")
+            return {'CANCELLED'}
+        try:
+            path = bake_library.externalize(context, objects, context.scene.fluxsim_play.compact_skin)
+        except Exception as exc:
+            return fail(self, exc)
+        self.report({'INFO'}, f"已外链 {len(objects)} 个副本：{path.name}，请保存主工程")
         return {'FINISHED'}
 
 
@@ -303,6 +340,14 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             ui.label(text="渲染：原件" if obj.hide_render else "渲染：烘焙副本")
             ui.operator("fluxsim.baked", text="切换渲染对象").render = True
             ui.operator("fluxsim.baked", text="返回原件").render = False
+            cache = bake_library.cache(obj)
+            if cache.data.library:
+                ui.label(text=cache.data.library.filepath, icon='LINKED')
+                if cache != obj:
+                    ui.label(text=f"缓存点数：{len(cache.data.vertices)} / {len(obj.data.vertices)}")
+            else:
+                ui.prop(context.scene.fluxsim_play, 'compact_skin')
+                ui.operator("fluxsim.externalize", icon='FILE_FOLDER')
             return
         if live.current:
             b = live.current
@@ -472,10 +517,14 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             r.prop(p, 'bake_start')
             r.prop(p, 'bake_end')
             box.label(text="逐帧采样 · 首尾两个关键帧")
+            box.prop(p, 'external_bake')
+            if p.external_bake:
+                box.prop(p, 'compact_skin')
+                box.label(text="//动作库/" if bpy.data.filepath else "请先保存工程", icon='FILE_FOLDER')
             if not live.bodies and sum(o.type == 'MESH' for o in context.selected_objects) > 1:
                 box.operator("fluxsim.bake", text="联合烘焙所选网格", icon='SHAPEKEY_DATA').multi = True
             box.operator("fluxsim.bake", text="仅烘焙当前网格")
 
 
 CLASSES = (FLUXSIM_OT_Start, FLUXSIM_OT_Control, FLUXSIM_OT_Preset, FLUXSIM_OT_Assign, FLUXSIM_OT_Mark,
-           FLUXSIM_OT_Demo, FLUXSIM_OT_Bake, FLUXSIM_OT_Baked, FLUXSIM_PT_Main)
+           FLUXSIM_OT_Demo, FLUXSIM_OT_Bake, FLUXSIM_OT_Externalize, FLUXSIM_OT_Baked, FLUXSIM_PT_Main)
