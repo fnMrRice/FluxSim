@@ -186,8 +186,18 @@ def main():
     scene.frame_end = scene.fluxsim_play.bake_end = 65
     scene.fluxsim_play.sync = True
     scene.frame_set(1)
-    single = '--pair' in sys.argv
-    if single:
+    tear = '--tear' in sys.argv
+    single = '--pair' in sys.argv or tear
+    if tear:
+        from fluxsim.tear_demo import create_demo
+        scene.cursor.location = (0,3,0)
+        src = create_demo(ctx)
+        active, = runtime.bake(ctx,[src])
+        src.hide_set(True)
+        src.hide_render = True
+        active.hide_render = False
+        active.modifiers.new("织物厚度",'SOLIDIFY').thickness = .009
+    elif single:
         from fluxsim.interaction_demo import create_interaction
         scene.cursor.location = (0, -3.5, 0)
         sources = create_interaction(ctx)
@@ -212,7 +222,11 @@ def main():
         scene.camera.data.ortho_scale = 4.65
         scene.render.resolution_y = 1200
         scene.camera.location.z -= .23
-    scene.frame_set(32 if single else 27)
+    if tear:
+        scene.camera.location = (.95, -16., 3.1)
+        scene.camera.rotation_euler = (Vector((0.,0.,1.35)) - scene.camera.location).to_track_quat('-Z','Y').to_euler()
+        scene.camera.data.ortho_scale = 4.9
+    scene.frame_set(20 if tear else (32 if single else 27))
     viewport(ctx)
     for other in ctx.selected_objects:
         other.select_set(False)
@@ -222,7 +236,8 @@ def main():
     ctx.preferences.filepaths.save_version = 0
     ctx.preferences.filepaths.file_preview_type = 'NONE'
     (ROOT / 'releases').mkdir(exist_ok=True)
-    filename = str(ROOT / 'releases' / ("FluxSim-Contact.blend" if single else "FluxSim-Demo.blend"))
+    stem = "Tear" if tear else ("Contact" if single else "Demo")
+    filename = str(ROOT / 'releases' / f"FluxSim-{stem}.blend")
     if bpy.ops.wm.save_as_mainfile(filepath=filename, compress=True) != {'FINISHED'}:
         raise RuntimeError("Could not save " + filename)
     print(f"SAVED {filename}")
