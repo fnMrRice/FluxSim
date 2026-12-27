@@ -381,8 +381,12 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
         box = section(ui, 'material', '材质与回弹', False)
         if box:
             if surface:
-                for k in ('stretch', 'shear', 'bend'):
-                    box.prop(s, k, slider=True)
+                box.prop(s, 'stretch', slider=True)
+                if s.algorithm != 'VERLET':
+                    box.prop(s, 'shear', slider=True)
+                    box.prop(s, 'bend', slider=True)
+                else:
+                    box.label(text="轻量模式只约束网格边长")
             if s.mode == 'CLOTH':
                 r = box.row()
                 r.enabled = not live.bodies
@@ -448,7 +452,7 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             r = box.row(align=True)
             r.prop(s, 'substeps')
             if surface:
-                r.prop(s, 'iterations')
+                r.prop(s, 'verlet_iterations' if s.algorithm == 'VERLET' else 'iterations')
             if not p.sync:
                 box.prop(p, 'fps')
             box.prop(p, 'speed')

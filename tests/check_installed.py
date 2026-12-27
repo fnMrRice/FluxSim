@@ -88,7 +88,7 @@ skirt = ctx.active_object
 s = skirt.fluxsim
 api.start()
 a = m.current.solver
-for algorithm in ('XPBD', 'PBD'):
+for algorithm in ('XPBD', 'PBD', 'VERLET'):
     reference = None
     s.algorithm = algorithm
     for key, *_ in settings.backend_items(s, ctx):
@@ -112,11 +112,13 @@ for algorithm in ('XPBD', 'PBD'):
             reference = actual
         err = np.abs(actual-reference).max()
         print("BENCH",algorithm,key,a.backend.name, "n=%d m=%d med_ms=%.3f max_err=%.7f" %
-              (len(a.x),len(a.pairs),np.median(spans),err))
+              (len(a.x),len(a.light_pairs if a.light else a.pairs),np.median(spans),err))
         assert err<.003, err
     if algorithm=='XPBD':
         xpbd = reference
     else:
+        if algorithm=='VERLET':
+            assert a.light and len(a.light_pairs) < len(a.pairs)
         diff = np.abs(xpbd-reference).max()
         assert diff > 1e-4
         print("ALGORITHM_SWITCH_OK max_delta=%.6f" % diff)

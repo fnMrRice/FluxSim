@@ -40,7 +40,7 @@ def check():
     s = ctx.active_object.fluxsim
     assert (s.mode, s.algorithm, s.backend) == ('CLOTH', 'XPBD', 'CPU')
     assert 'solver' not in s.bl_rna.properties
-    surface = ['XPBD', 'PBD']
+    surface = ['XPBD', 'PBD', 'VERLET']
     volume = ['FEM', 'XPBD_FEM', 'PBD_FEM']
     extra = ['WARP_CUDA', 'WARP_CPU'] if mod.HAS_WARP else []
     for mode in ('CLOTH', 'SKIN'):
@@ -76,7 +76,7 @@ def check():
         else:
             raise AssertionError('Invalid cloth algorithm accepted')
     assert ctx.scene.fluxsim_play.compute == 'AUTO'
-    print('PANEL_OK CLOTH=2 SKIN=5 dropdowns=2 backend_fallback=CPU warp=', mod.HAS_WARP)
+    print('PANEL_OK CLOTH=', len(surface), 'SKIN=',len(surface+volume),'dropdowns=2 backend_fallback=CPU warp=', mod.HAS_WARP)
 
 
 try:

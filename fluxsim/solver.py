@@ -38,6 +38,9 @@ class Solver:
         self.i, self.j = self.pairs.T
         self.types = np.repeat(np.arange(3, dtype=np.int32), list(map(len, constraints)))[order]
         self.rest = self.lengths(self.initial)
+        self.history = None
+        self.light = False
+        self.structural = None
         self.map_key = self.backend = self.backend_key = self.coeff_key = None
 
     def remesh(self, parents, constraints, s):
@@ -61,12 +64,23 @@ class Solver:
         self.map_key = self.backend_key = self.coeff_key = None
 
     def configure(self, s):
+        light = s.algorithm == 'VERLET'
+        if self.light != light:
+            self.light = light
+            self.history = self.backend_key = self.coeff_key = None
+            if light and self.structural is None:
+                ids = np.flatnonzero(self.types == 0)
+                order, self.light_offsets = cpu.ordering(len(self.x), self.pairs[ids])
+                self.structural = ids[order]
+                self.light_pairs = self.pairs[self.structural]
+                self.light_rest = self.rest[self.structural]
         if s.algorithm == 'FEM':
             self.backend = self.backend_key = None
         elif (s.backend != self.backend_key or
               (s.backend == 'CPU' and s.cpu_isa != self.backend.request)):
             # Keep the previous backend intact until the requested one is ready.
-            self.backend = make_backend(s.backend, self.pairs, self.offsets, self.mobility, s.cpu_isa)
+            pairs, offsets = (self.light_pairs, self.light_offsets) if light else (self.pairs, self.offsets)
+            self.backend = make_backend(s.backend, pairs, offsets, self.mobility, s.cpu_isa)
             self.backend_key = s.backend
         key = (s.soft_scale, s.hard_scale, s.pin_strength, s.follow_hz, s.max_offset)
         if self.map_key != key:
@@ -98,15 +112,19 @@ class Solver:
             gain = k / np.maximum(self.w_sum, 1e-8)
         gain[(self.w_sum == 0.) | (k <= 0.)] = 0.
         self.coeff = np.ascontiguousarray(np.column_stack((gain, alpha)), dtype=np.float32)
+        if self.light:
+            self.coeff = self.coeff[self.structural]
         self.coeff_key = key
         return self.coeff
 
     def kick(self, velocity):
+        self.history = None
         self.vel += np.asarray(velocity, np.float32) * self.mobility[:, None]
         if self.volume is not None:
             self.volume.vel += np.asarray(velocity, np.float32) * self.volume.mobility[:, None]
 
     def reset(self, target):
+        self.history = None
         self.x[:] = target
         self.target[:] = target
         self.vel.fill(0.)
@@ -131,16 +149,32 @@ class Solver:
             new_rest = self.lengths(target)
             if s.pose_rest < 1.:
                 new_rest = self.rest + s.pose_rest * (new_rest - self.rest)
+        solve_rest = new_rest
+        iterations = s.iterations
+        if self.light:
+            solve_rest = self.light_rest if new_rest is self.rest else new_rest[self.structural]
+            iterations = s.verlet_iterations
+            drift = move * ((1. - decay) * self.track)
         x, vel = self.x, self.vel
         fixed = ~self.free
         for k in range(steps):
             goal = target if k == steps - 1 else previous + move * (k + 1)
             old = x.copy()
-            x += vel * (decay * h) + drift
+            if self.light:
+                # Non-uniform position Verlet. Seed from the live velocity after
+                # a switch, impulse or reset; retain projected positions thereafter.
+                if self.history is None:
+                    x += vel * (decay*h) + acceleration * (.5*h*h) + drift
+                else:
+                    prev_x, prev_h = self.history
+                    x += (x-prev_x) * (decay*h/prev_h) + acceleration * (.5*h*(h+prev_h)) + drift
+                self.history = old, h
+            else:
+                x += vel * (decay * h) + drift
             x += response * (goal - x)
             x[fixed] = goal[fixed]
             if self.backend:
-                self.backend.solve(x, new_rest, coeff, s.iterations)
+                self.backend.solve(x, solve_rest, coeff, iterations)
             if self.volume is not None:
                 self.volume.project(self, s, goal, h, decay, acceleration)
             if s.max_offset > 0.:

@@ -14,6 +14,7 @@ WARP_BACKENDS = [
 SURFACE_ALGORITHMS = [
     ('XPBD', 'XPBD', '用柔顺度和子步内累积的约束乘子控制弹性', 0),
     ('PBD', 'PBD', '直接修正位置，刚度随迭代次数而变化', 1),
+    ('VERLET', 'Verlet · 轻量', '位置 Verlet 只投影网格边长，适合绳带和简单低模', 5),
 ]
 SKIN_ALGORITHMS = [
     *SURFACE_ALGORITHMS,
@@ -41,7 +42,7 @@ def backend_items(self, context):
 
 def _algorithm_get(self):
     value = self.get('_algorithm_id', 0)
-    if self.mode == 'CLOTH' and value not in (0, 1):
+    if self.mode == 'CLOTH' and value in (2, 3, 4):
         return 1 if value == 4 else 0
     return value
 
@@ -121,6 +122,7 @@ class FLUXSIM_PG_Settings(bpy.types.PropertyGroup):
     substeps: IntProperty(name="子步", default=3, min=1, max=24, soft_max=10,
                           description="每次更新的时间细分；大时间步会自动增加子步")
     iterations: IntProperty(name="约束迭代", default=5, min=1, max=40, soft_max=15)
+    verlet_iterations: IntProperty(name="边长迭代", default=2, min=1, max=20, soft_max=8)
     stretch: FloatProperty(name="抗拉伸", default=.94, min=0, max=1)
     shear: FloatProperty(name="抗剪切", default=.70, min=0, max=1, description="四边面双对角线与多边形内部对角线")
     bend: FloatProperty(name="抗弯曲", default=.16, min=0, max=1, description="跨相邻面的二跳距离约束")
