@@ -144,7 +144,8 @@ class FLUXSIM_OT_Demo(bpy.types.Operator):
     bl_idname = 'fluxsim.demo'
     bl_label = '新建示例'
     bl_options = {'UNDO'}
-    kind: EnumProperty(items=[('CLOTH','落布',''), ('FOLLOW','裙摆',''), ('SKIN','软垫','')])
+    kind: EnumProperty(items=[('CLOTH','落布',''), ('FOLLOW','裙摆',''), ('SKIN','软垫',''),
+                              ('PAIR','互撞','布料落向动态 FEM 软垫')])
 
     @classmethod
     def poll(cls, context):
@@ -152,13 +153,20 @@ class FLUXSIM_OT_Demo(bpy.types.Operator):
 
     def execute(self, context):
         try:
-            create_demo(context, self.kind)
+            if self.kind == 'PAIR':
+                from .interaction_demo import create_interaction
+                create_interaction(context)
+            else:
+                create_demo(context, self.kind)
             if context.area and context.area.type == 'VIEW_3D':
                 region = next(r for r in context.area.regions if r.type == 'WINDOW')
                 with context.temp_override(region=region):
                     if bpy.ops.view3d.view_selected.poll():
                         bpy.ops.view3d.view_selected()
-            self.report({'INFO'}, "点击「开始预览」" + ("，再按空格播放动画" if self.kind != 'CLOTH' else ""))
+            label = "点「全部所选」，按空格播放" if self.kind == 'PAIR' else "点击「开始预览」"
+            if self.kind in {'SKIN', 'FOLLOW'}:
+                label += "，再按空格播放动画"
+            self.report({'INFO'}, label)
         except Exception as exc:
             return fail(self, exc)
         return {'FINISHED'}
@@ -243,6 +251,7 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             row.enabled = context.mode == 'OBJECT'
             for k, label in (('CLOTH', '落布'), ('FOLLOW', '裙摆'), ('SKIN', '软垫')):
                 row.operator("fluxsim.demo", text=label, icon='ADD').kind = k
+            ui.operator("fluxsim.demo", text="创建布料 × FEM 互撞示例", icon='ADD').kind = 'PAIR'
         if not obj:
             ui.label(text="选择网格，或创建上方示例", icon='INFO')
             return
