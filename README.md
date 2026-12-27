@@ -1,11 +1,11 @@
-# FluxSim 1.3 ｜ 布料与皮肤实时预览
+# FluxSim 1.4 ｜ 布料与皮肤实时预览
 
 **已测环境：** Windows x64 · Blender 5.3.1 · i7-12700K · RTX 5080。请从 [Releases](https://github.com/fnMrRice/FluxSim/releases/latest) 下载已编译的插件，而非 Source code。选择一个版本安装，不用解压。
 
 | 发行文件 | 用途 |
 |---|---|
-| **FluxSim-1.3.0-win64.zip** | 推荐。约 3.84 MiB，含外部动作库、全部算法、C++、原生 CUDA、WebGPU、撕裂、自碰撞和双向接触 |
-| FluxSim-1.3.0-win64-warp.zip | 在原生版基础上增加 NVIDIA Warp CPU / CUDA，便于对照。约 133 MiB |
+| **FluxSim-1.4.0-win64.zip** | 推荐。约 3.84 MiB，含外部动作库、全部算法、C++、原生 CUDA、WebGPU、撕裂、自碰撞和双向接触 |
+| FluxSim-1.4.0-win64-warp.zip | 在原生版基础上增加 NVIDIA Warp CPU / CUDA，便于对照。约 133 MiB |
 | FluxSim-Tear.blend | 两侧夹持的织片受拉，沿中线逐段撕开 |
 | FluxSim-Contact.blend | 方巾落在运动中的软垫上，两者相互作用 |
 | FluxSim-Demo.blend | 落布、骨架驱动的百褶裙、局部软硬示例 |
@@ -15,8 +15,8 @@
 ## 一分钟上手
 
 1. 不装插件也能看效果：打开 **FluxSim-Demo.blend**，按 Shift + ← 回到第 1 帧，空格播放。左侧是落在球上的方巾，中间是腰部骨骼带动的裙摆，右侧是左右软硬不同的弹性表面。示例共 65 帧，24 帧/秒。
-2. 在 Blender 的 **编辑 → 偏好设置 → 获取扩展** 或 **插件** 右上角菜单选择 **从磁盘安装**，选择 **FluxSim-1.3.0-win64.zip**，确认已启用 FluxSim。
-3. 鼠标放在 3D 视图内，按 **N → FluxSim**。新场景里可选「落布」「裙摆」「软垫」创建测试模型；在示例文件里选中已烘焙的物体后，点「返回原件」，切回第 1 帧再预览。
+2. 在 Blender 的 **编辑 → 偏好设置 → 获取扩展** 或 **插件** 右上角菜单选择 **从磁盘安装**，选择 **FluxSim-1.4.0-win64.zip**，确认已启用 FluxSim。
+3. 选中网格，在右侧 **物理属性 → FluxSim · 实时物理** 调参。选中已烘焙的副本时，先点「返回原件」，切回第 1 帧再预览。3D 视图的 **N → FluxSim** 共用同一套设置，还可创建「落布」「裙摆」「软垫」等示例。
 4. 点「开始预览」。自由模式下即使时间轴暂停也在解算；勾选「跟随时间轴」后请按空格播放。用「轻推」测试回弹，按「暂停」「单步」「重置」比较参数，用「停止还原」回到源物体。
 5. 多选几个可见网格，点「全部所选」，用面板中的左右箭头切换设置。每个物体有独立的材质、算法、硬度、碰撞和后端；时间设置是场景共用的。仅选择要解算的对象，碰撞参照物不需要选中。
 
@@ -116,8 +116,8 @@
 $blender = 'C:\path\to\blender.exe'
 python tools/package.py --blender $blender
 python tools/package.py --blender $blender --skip-native --full
-python tools/verify_release.py $blender releases/FluxSim-1.3.0-win64.zip
-python tools/verify_release.py $blender releases/FluxSim-1.3.0-win64-warp.zip
+python tools/verify_release.py $blender releases/FluxSim-1.4.0-win64.zip
+python tools/verify_release.py $blender releases/FluxSim-1.4.0-win64-warp.zip
 & $blender -b --factory-startup --python-exit-code 1 -P tests/make_showcase.py
 & $blender -b --factory-startup --python-exit-code 1 -P tests/make_showcase.py -- --pair
 & $blender -b --factory-startup --python-exit-code 1 -P tests/make_showcase.py -- --tear

@@ -1,4 +1,4 @@
-"""FluxSim viewport controls."""
+"""Shared FluxSim controls for the Physics properties and 3D View sidebar."""
 import time
 import traceback
 import bpy
@@ -306,24 +306,21 @@ def button(row, action, text, icon='NONE'):
     row.operator("fluxsim.control", text=text, icon=icon).action = action
 
 
-class FLUXSIM_PT_Main(bpy.types.Panel):
+class _FluxSimControls:
     bl_label = "FluxSim  ·  实时物理"
-    bl_idname = "FLUXSIM_PT_main"
-    bl_space_type = 'VIEW_3D'
-    bl_region_type = 'UI'
-    bl_category = 'FluxSim'
+    show_examples = False
 
     def draw(self, context):
         ui = self.layout
         ui.use_property_decorate = False
         obj = driver(context)
         p = context.scene.fluxsim_play
-        if not live.bodies:
-            if live.message:
-                box = ui.box()
-                box.alert = True
-                for i in range(0, min(100, len(live.message)), 22):
-                    box.label(text=live.message[i:i+22])
+        if not live.bodies and live.message:
+            box = ui.box()
+            box.alert = True
+            for i in range(0, min(100, len(live.message)), 22):
+                box.label(text=live.message[i:i+22])
+        if self.show_examples and not live.bodies:
             row = ui.row(align=True)
             row.enabled = context.mode == 'OBJECT'
             for k, label in (('CLOTH', '落布'), ('FOLLOW', '裙摆'), ('SKIN', '软垫')):
@@ -332,7 +329,7 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             r.operator("fluxsim.demo", text="布料 × FEM", icon='ADD').kind = 'PAIR'
             r.operator("fluxsim.demo", text="撕裂", icon='ADD').kind = 'TEAR'
         if not obj:
-            ui.label(text="选择网格，或创建上方示例", icon='INFO')
+            ui.label(text="选择网格，或创建上方示例" if self.show_examples else "选择网格", icon='INFO')
             return
         s = obj.fluxsim
         if not live.bodies and obj.get('_flux_baked_from'):
@@ -425,7 +422,7 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
                 box.label(text="使用封闭网格", icon='MESH_DATA')
                 for k in ('young', 'poisson', 'density', 'resolution', 'fem_iterations'):
                     box.prop(s, k)
-        box = section(ui, 'material', '材质与回弹', False)
+        box = section(ui, 'material', '材质与回弹', not self.show_examples)
         if box:
             if surface:
                 box.prop(s, 'stretch', slider=True)
@@ -449,7 +446,7 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
                 box.prop(s, k)
             if surface:
                 box.prop(s, 'pose_rest', slider=True)
-        box = section(ui, 'maps', '动画跟随与局部软硬', False)
+        box = section(ui, 'maps', '动画跟随与局部软硬', not self.show_examples)
         if box:
             box.prop_search(s, 'pin_group', obj, 'vertex_groups')
             if s.pin_group:
@@ -528,5 +525,36 @@ class FLUXSIM_PT_Main(bpy.types.Panel):
             box.operator("fluxsim.bake", text="仅烘焙当前网格")
 
 
+class FLUXSIM_PT_Main(_FluxSimControls, bpy.types.Panel):
+    bl_idname = "FLUXSIM_PT_main"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = 'FluxSim'
+    show_examples = True
+
+
+class FLUXSIM_PT_Physics(_FluxSimControls, bpy.types.Panel):
+    bl_idname = "FLUXSIM_PT_physics"
+    bl_space_type = 'PROPERTIES'
+    bl_region_type = 'WINDOW'
+    bl_context = 'physics'
+
+    @classmethod
+    def poll(cls, context):
+        if live.current:
+            return context.scene == live.scene and context.view_layer == live.layer
+        obj = context.object
+        return bool(obj and obj.type == 'MESH' and not obj.get('_flux_preview'))
+
+    def draw(self, context):
+        # Blender can pin the Properties editor to a different object. Preview,
+        # edit-mode commands and baking all operate on the active selection.
+        if not live.current and context.object != context.view_layer.objects.active:
+            self.layout.label(text="请取消固定，或将此网格设为活动物体", icon='PINNED')
+            return
+        super().draw(context)
+
+
 CLASSES = (FLUXSIM_OT_Start, FLUXSIM_OT_Control, FLUXSIM_OT_Preset, FLUXSIM_OT_Assign, FLUXSIM_OT_Mark,
-           FLUXSIM_OT_Demo, FLUXSIM_OT_Bake, FLUXSIM_OT_Externalize, FLUXSIM_OT_Baked, FLUXSIM_PT_Main)
+           FLUXSIM_OT_Demo, FLUXSIM_OT_Bake, FLUXSIM_OT_Externalize, FLUXSIM_OT_Baked,
+           FLUXSIM_PT_Main, FLUXSIM_PT_Physics)

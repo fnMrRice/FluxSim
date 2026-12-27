@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "fluxsim"
-version = "1.3.0"
+version = "1.4.0"
 name = "FluxSim"
 tagline = "实时布料撕裂、皮肤体积 FEM、自碰撞、双向接触与联合烘焙"
 maintainer = "FluxSim"
