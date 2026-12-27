@@ -373,8 +373,7 @@ manager = Manager()
 def redraw():
     for win in bpy.context.window_manager.windows:
         for area in win.screen.areas:
-            if area.type == 'VIEW_3D' or (
-                    area.type == 'PROPERTIES' and area.spaces.active.context == 'PHYSICS'):
+            if area.type == 'VIEW_3D':
                 area.tag_redraw()
 
 

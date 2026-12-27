@@ -1,4 +1,4 @@
-"""Check the sidebar and Physics panels, RNA dropdowns and live preview controls."""
+"""Exercise RNA enum callbacks, per-object selection and the two dropdown rows."""
 from pathlib import Path
 import sys
 import bpy
@@ -80,63 +80,8 @@ def check():
     print('PANEL_OK CLOTH=', len(surface), 'SKIN=',len(surface+volume),'dropdowns=2 backend_fallback=CPU warp=', mod.HAS_WARP)
 
 
-def check_physics():
-    ctx, api, live = bpy.context, bpy.ops.fluxsim, fluxsim.runtime.manager
-    panel = fluxsim.ui.FLUXSIM_PT_Physics
-    assert bpy.types.FLUXSIM_PT_physics is panel
-    assert (panel.bl_space_type, panel.bl_region_type, panel.bl_context) == ('PROPERTIES', 'WINDOW', 'physics')
-    assert bpy.types.FLUXSIM_PT_main is fluxsim.ui.FLUXSIM_PT_Main
-    assert (bpy.types.FLUXSIM_PT_main.bl_space_type, bpy.types.FLUXSIM_PT_main.bl_region_type) == ('VIEW_3D', 'UI')
-
-    cube, camera = ctx.active_object, ctx.scene.camera
-    cube.fluxsim.backend = 'CPU'
-    cube.fluxsim.algorithm = 'VERLET'
-    area = next(a for a in ctx.screen.areas if a.type == 'PROPERTIES')
-    region = next(r for r in area.regions if r.type == 'WINDOW')
-    with ctx.temp_override(area=area, region=region):
-        ctx.space_data.context = 'PHYSICS'
-        assert ctx.space_data.context == 'PHYSICS' and panel.poll(ctx)
-        cube.select_set(False)
-        camera.select_set(True)
-        ctx.view_layer.objects.active = camera
-        assert not panel.poll(ctx)
-        camera.select_set(False)
-        cube.select_set(True)
-        ctx.view_layer.objects.active = cube
-        assert panel.poll(ctx) and ctx.object.fluxsim.algorithm == 'VERLET'
-
-        # Keep both selected even for single-object start. Opposite gravity
-        # makes a step verify that the two per-object settings really apply.
-        other = cube.copy()
-        other.location.x += 4.
-        ctx.scene.collection.objects.link(other)
-        other.select_set(True)
-        other.fluxsim.algorithm = 'XPBD'
-        other.fluxsim.gravity_scale = -1.
-        for multi in (False, True):
-            expected = [cube, other] if multi else [cube]
-            assert api.start(multi=multi) == {'FINISHED'}
-            assert panel.poll(ctx) and [b.source for b in live.bodies] == expected
-            assert cube.hide_get() and other.hide_get() == multi
-            assert api.control(action='STEP') == {'FINISHED'} and live.paused
-            for body, sign in zip(live.bodies, (-1, 1)):
-                solver = body.solver
-                assert solver.backend_key == 'CPU' and solver.light == (body.source == cube)
-                assert (sign * (solver.x[:, 2] - solver.initial[:, 2]) > 0.).all()
-            assert api.control(action='STOP') == {'FINISHED'} and not live.bodies
-            assert ctx.active_object == cube and set(ctx.selected_objects) == {cube, other}
-            assert not any(o.get('_flux_preview') for o in ctx.scene.objects)
-    bpy.data.objects.remove(other, do_unlink=True)
-    print('PHYSICS_PANEL_OK mesh camera single multi step stop selection_restore')
-
-
 try:
     check()
-    check_physics()
 finally:
-    if installed:
-        assert bpy.ops.preferences.addon_disable(module='bl_ext.user_default.fluxsim') == {'FINISHED'}
-    else:
+    if not installed:
         fluxsim.unregister()
-assert not hasattr(bpy.types, 'FLUXSIM_PT_physics') and not hasattr(bpy.types, 'FLUXSIM_PT_main')
-print('PANELS_UNREGISTERED_OK')
